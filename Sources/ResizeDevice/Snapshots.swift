@@ -49,16 +49,21 @@ public enum SystemSnapshots {
     /// `minimumBytes` is iOS's own minimum query with the snapshot in place;
     /// `allocatedBytes` what the container uses in all. `root`: the snapshot / is
     /// mounted from. iOS runs from it, so it is reported instead of orig-fs, and
-    /// never as removable.
-    public static func state(mounted: [String], root: String? = nil, report: APFSSnapshotReport?, minimumBytes: Int64?,
-                             allocatedBytes: Int64? = nil) -> SystemSnapshot {
-        if let root, !root.isEmpty {
+    /// never as removable. `boot`: the snapshot the boot data names (`bootSnapshot`).
+    /// nil when there is nothing to manage: an update snapshot is listed, but which
+    /// one iOS runs from is unknown, and taking orig-fs beside it frees nothing.
+    public static func state(mounted: [String], root: String? = nil, boot: String? = nil, report: APFSSnapshotReport?,
+                             minimumBytes: Int64?, allocatedBytes: Int64? = nil) -> SystemSnapshot? {
+        if let root = running(mounted: mounted, root: root, boot: boot) {
             let held = report.flatMap { report in
                 located(root, in: report).flatMap { heldBytes(by: $0.1, in: $0.0, report: report, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes) }
             }
             return SystemSnapshot(name: root, present: true, removable: false, heldBytes: held, mountedAsSystem: true)
         }
-        guard mounted.contains(name) else { return SystemSnapshot(name: name, present: false, removable: false) }
+        guard mounted.contains(name) else {
+            if mounted.contains(where: { $0.hasPrefix(SystemSnapshot.updatePrefix) }) { return nil }
+            return SystemSnapshot(name: name, present: false, removable: false)
+        }
         guard let report else { return SystemSnapshot(name: name, present: true, removable: false) }
         guard let (volume, snapshot) = located(name, in: report) else {
             return SystemSnapshot(name: name, present: true, removable: false)
@@ -67,6 +72,19 @@ public enum SystemSnapshots {
         return SystemSnapshot(name: name, present: true, removable: removable,
                               heldBytes: heldBytes(by: snapshot, in: volume, report: report, minimumBytes: minimumBytes,
                                                    allocatedBytes: allocatedBytes))
+    }
+
+    /// The snapshot iOS runs from: the one statfs names for / (palera1n), or else
+    /// iOS's update snapshot the boot data names, while the system volume lists it
+    /// and no orig-fs. checkra1n 0.12.4 union-mounts the system volume over its
+    /// ramdisk, and statfs then gives the device alone ("/dev/disk0s1s1", seen on a
+    /// J71 with iOS 12.5.7, resize-apfs#28). That is the state checkra1n's Install
+    /// Cydia renames it in, and the snapshot iOS boots from next time either way.
+    static func running(mounted: [String], root: String?, boot: String?) -> String? {
+        if let root, !root.isEmpty { return root }
+        guard let boot, boot.hasPrefix(SystemSnapshot.updatePrefix), mounted.contains(boot),
+              !mounted.contains(SystemSnapshot.originalName) else { return nil }
+        return boot
     }
 
     /// The one system volume (or the one volume) holding a snapshot of that name.
@@ -124,7 +142,7 @@ public enum SystemSnapshots {
         guard applicable, !source.isFixture, let names = mounted() else { return }
         let report = try? report(source, inspection)
         let minimum = inspection.layout.minimumContainerBytes, used = inspection.layout.allocatedBytes
-        inspection.layout.systemSnapshot = state(mounted: names, root: rootSnapshot(), report: report, minimumBytes: minimum, allocatedBytes: used)
+        inspection.layout.systemSnapshot = state(mounted: names, root: rootSnapshot(), boot: bootSnapshot(), report: report, minimumBytes: minimum, allocatedBytes: used)
         inspection.layout.snapshotVolumes = report.map { volumes($0, minimumBytes: minimum, allocatedBytes: used) }
     }
 

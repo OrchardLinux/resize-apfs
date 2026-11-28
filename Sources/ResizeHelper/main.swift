@@ -194,7 +194,7 @@ do {
     // and the space each holds, as the app's Technical details show them. Read-only.
     if CommandLine.arguments.contains("--snapshots") {
         let source = DeviceSource(path: "/dev/disk0", writesEnabled: false)
-        var inspection = try DeviceInspector.inspect(source)
+        var inspection = try DeviceInspector.inspect(source, minimumReadOnly: true)
         SystemSnapshots.fill(source, &inspection)
         print("APFS container \(inspection.layout.apfs.bsdName): \(Capacity.gb(inspection.layout.containerBytes)), minimum \(inspection.layout.minimumContainerBytes.map(Capacity.gb) ?? "unknown")")
         guard let volumes = inspection.layout.snapshotVolumes else {
