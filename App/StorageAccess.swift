@@ -242,7 +242,10 @@ final class StorageAccess: @unchecked Sendable {
         // connection (inetd mode). Only on 127.0.0.1, so it is reachable over USB, not Wi-Fi.
         let serve = [Self.sshd, "-i", "-e", "-f", "/dev/null", "-o", "HostKey=" + key,
                      "-o", "AuthorizedKeysFile=" + Self.sshKeys, "-o", "PermitRootLogin=prohibit-password",
-                     "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "UsePAM=no"]
+                     "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "UsePAM=no",
+                     // Procursus's build takes this option back and its own sshd_config sets it: the
+                     // bootstrap has no "sshd" user for privilege separation, only "_sshd".
+                     "-o", "UsePrivilegeSeparation=no"]
         let script = "[ -s \(key) ] || { rm -f \(key) \(key).pub; \(Self.sshKeygen) -q -t ed25519 -N '' -C '' -f \(key) </dev/null >/dev/null; }; "
             + "exec " + serve.joined(separator: " ")
         let plist: [String: Any] = [

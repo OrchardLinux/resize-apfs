@@ -190,7 +190,7 @@ class EmbedTests(unittest.TestCase):
         self.assertIn('"SockNodeName": "127.0.0.1", "SockServiceName": "22"', app)
         self.assertIn('"-i"', app)
         for option in ('PasswordAuthentication=no', 'KbdInteractiveAuthentication=no',
-                       'PermitRootLogin=prohibit-password'):
+                       'PermitRootLogin=prohibit-password', 'UsePrivilegeSeparation=no'):
             self.assertIn(option, app)
 
     def test_the_key_goes_to_a_file_of_our_own_that_a_default_install_removes(self):
