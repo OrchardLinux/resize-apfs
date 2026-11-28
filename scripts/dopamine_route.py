@@ -4,7 +4,9 @@ The app is the pinned Dopamine (A8 to A13 on iOS 15.0-18.7.1 and 26.0-26.0.1, A1
 iOS 15.0-17.3.1) with Resize APFS in it (embed.py). Opened on the device, it shows only Resize
 APFS, obtains storage access through Dopamine by itself, installs its storage helper as a
 launch daemon and talks to it as root (App/StorageAccess.swift). Nothing is copied to the
-device from here afterwards: no SSH, no password, nothing to remove at the end.
+device from here afterwards: no SSH, no password, nothing to remove at the end. Only a
+developer who asks for it (--ssh) gets an SSH server in the app, reachable over USB with
+their own key.
 
 The launcher signs the app with the user's Apple ID and installs it, after one confirmation
 (sideload.py); where xtool has no release, it leaves the prepared app for the user to sign and
@@ -43,16 +45,17 @@ def device(devices=usbmux.devices):
     return found[0][1]
 
 
-def run(ipa, ask=input, signer=sideload, devices=usbmux.devices, work=None, payload=None):
-    """Install the app on the connected device; the user confirms each step."""
+def run(ipa, ask=input, signer=sideload, devices=usbmux.devices, work=None, payload=None, ssh=None):
+    """Install the app on the connected device; the user confirms each step. `ssh`: the SSH
+    server's files (embed.ssh_resources) when the user asked for it."""
     payload = sideload.PAYLOAD if payload is None else payload
     sideload.payload_key(payload)
     if signer.available():
-        signer.install(ipa, device(devices), ask)
+        signer.install(ipa, device(devices), ask, ssh=ssh)
     else:
         work = pathlib.Path(work or ROOT / '.work/sideload')
         work.mkdir(parents=True, exist_ok=True)
-        ask(SIGN.format(embed.prepared_ipa(ipa, work, payload)))
+        ask(SIGN.format(embed.prepared_ipa(ipa, work, payload, ssh)))
     # iOS lists Developer Mode only once a developer-signed app is installed.
     ask(DEVELOPER_MODE)
     print(OPEN, flush=True)

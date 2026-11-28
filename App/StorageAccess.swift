@@ -40,6 +40,21 @@ final class StorageAccess: @unchecked Sendable {
     /// signing the app with an Apple ID leaves the helper's own signature alone.
     static let payloadPrefix = Data("RESIZE-APFS-HELPER\n".utf8)
 
+    /// The opt-in SSH server for developers (scripts/embed.py, `--ssh`): OpenSSH's sshd and
+    /// ssh-keygen, each behind its own prefix in the bundle for the same reason as the helper.
+    /// Own names, so a server the user installed with a package manager is left alone.
+    static let sshPrefix = Data("RESIZE-APFS-SSH\n".utf8)
+    static let sshd = "/var/jb/usr/libexec/resize-apfs-sshd"
+    static let sshKeygen = "/var/jb/usr/libexec/resize-apfs-ssh-keygen"
+    static let sshDaemon = "/var/jb/Library/LaunchDaemons/org.orchardlinux.resize-apfs.ssh.plist"
+    /// What the SSH server says when it starts or fails to.
+    static let sshLog = folder + "/ssh.log"
+    /// OpenSSH's own folder in the jailbreak root, for the host key and the developer's key.
+    static let sshFolder = "/var/jb/etc/ssh"
+    static let sshHostKey = sshFolder + "/ssh_host_ed25519_key"
+    /// A file of our own, so root's authorized_keys stays as the user keeps it.
+    static let sshKeys = sshFolder + "/resize-apfs_authorized_keys"
+
     private let bridge: AccessBridge
     private let queue = DispatchQueue(label: "resize.access", qos: .userInitiated)
     /// The app's own folder for the two files below. Found once, at launch: obtaining access
@@ -205,6 +220,80 @@ final class StorageAccess: @unchecked Sendable {
         return Data(data.dropFirst(Self.payloadPrefix.count))
     }
 
+    /// The SSH server's programs and the developer's public key, when this copy of the app has them.
+    private func bundledSSH() -> (sshd: Data, keygen: Data, keys: Data)? {
+        func program(_ name: String) -> Data? {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "payload"),
+                  let data = try? Data(contentsOf: url), data.starts(with: Self.sshPrefix) else { return nil }
+            return Data(data.dropFirst(Self.sshPrefix.count))
+        }
+        guard let sshd = program("ssh-sshd"), let keygen = program("ssh-keygen"),
+              let url = Bundle.main.url(forResource: "ssh-authorized_keys", withExtension: nil),
+              let keys = try? Data(contentsOf: url) else { return nil }
+        return (sshd, keygen, keys)
+    }
+
+    /// The SSH server's launch daemon: sshd as root, in the foreground, listening only on
+    /// 127.0.0.1:22 (reached over USB through usbmux, not over Wi-Fi), with keys only. Its host
+    /// key is made the first time it starts.
+    private func sshPlist() -> Data? {
+        let key = Self.sshHostKey
+        // As Procursus's own OpenSSH runs: launchd holds the socket and starts one sshd per
+        // connection (inetd mode). Only on 127.0.0.1, so it is reachable over USB, not Wi-Fi.
+        let serve = [Self.sshd, "-i", "-e", "-f", "/dev/null", "-o", "HostKey=" + key,
+                     "-o", "AuthorizedKeysFile=" + Self.sshKeys, "-o", "PermitRootLogin=prohibit-password",
+                     "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "UsePAM=no",
+                     // Procursus's build takes this option back and its own sshd_config sets it: the
+                     // bootstrap has no "sshd" user for privilege separation, only "_sshd".
+                     "-o", "UsePrivilegeSeparation=no"]
+        let script = "[ -s \(key) ] || { rm -f \(key) \(key).pub; \(Self.sshKeygen) -q -t ed25519 -N '' -C '' -f \(key) </dev/null >/dev/null; }; "
+            + "exec " + serve.joined(separator: " ")
+        let plist: [String: Any] = [
+            "Label": "org.orchardlinux.resize-apfs.ssh",
+            "Program": "/var/jb/bin/sh",
+            "ProgramArguments": ["/var/jb/bin/sh", "-c", script],
+            "Sockets": ["Listener": ["SockNodeName": "127.0.0.1", "SockServiceName": "22"]],
+            "inetdCompatibility": ["Wait": false],
+            "SessionCreate": true, "ExecuteAllowed": true,
+            "POSIXSpawnType": "Interactive", "ProcessType": "Interactive",
+            "UserName": "root", "GroupName": "wheel",
+            // Not StandardOutPath: in inetd mode standard output is the connection.
+            "StandardErrorPath": Self.sshLog,
+        ]
+        return try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    }
+
+    /// The end of the SSH server's log, for the app's log: what it said when it last started.
+    private func sshLogTail() -> String {
+        guard let data = FileManager.default.contents(atPath: Self.sshLog), !data.isEmpty,
+              let text = String(data: data.suffix(600), encoding: .utf8) else { return "" }
+        return "; ssh.log ends: " + text.replacingOccurrences(of: "\n", with: " | ")
+    }
+
+    /// Puts the SSH server in place when the app carries it, else removes it. Run as root.
+    /// Like the helper's daemon, it starts with the next screen restart.
+    private func updateSSH(_ bundled: (sshd: Data, keygen: Data, keys: Data)?) -> String {
+        let files = FileManager.default
+        guard let ssh = bundled, let plist = sshPlist() else {
+            let installed = [Self.sshDaemon, Self.sshd, Self.sshKeygen, Self.sshKeys]
+            let present = installed.contains { files.fileExists(atPath: $0) }
+            for path in installed { try? files.removeItem(atPath: path) }
+            return present ? "SSH server removed" : "no SSH server"
+        }
+        if files.contents(atPath: Self.sshd) == ssh.sshd && files.contents(atPath: Self.sshKeygen) == ssh.keygen
+            && files.contents(atPath: Self.sshKeys) == ssh.keys && files.contents(atPath: Self.sshDaemon) == plist {
+            return "SSH server is in place" + sshLogTail()
+        }
+        for folder in [(Self.sshd as NSString).deletingLastPathComponent, Self.sshFolder,
+                       (Self.sshDaemon as NSString).deletingLastPathComponent] {
+            try? files.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        let done = chown(Self.sshFolder, 0, 0) == 0 && chmod(Self.sshFolder, 0o755) == 0
+            && write(ssh.sshd, to: Self.sshd, mode: 0o755) && write(ssh.keygen, to: Self.sshKeygen, mode: 0o755)
+            && write(ssh.keys, to: Self.sshKeys, mode: 0o600) && write(plist, to: Self.sshDaemon, mode: 0o644)
+        return done ? "SSH server installed (127.0.0.1:22, key only)" + sshLogTail() : "could not install the SSH server: \(String(cString: strerror(errno)))"
+    }
+
     /// The launch daemon: the helper serving this app, started with every screen restart
     /// that follows obtaining access. It opens the app once the device is unlocked.
     private func daemonPlist(identifier: String, process: String) -> Data? {
@@ -233,8 +322,11 @@ final class StorageAccess: @unchecked Sendable {
             log("this copy of the app has no storage helper")
             return false
         }
+        let ssh = bundledSSH()
         var outcome = "the privileged block did not run"
+        var sshOutcome = outcome
         let install = { [self] in
+            sshOutcome = updateSSH(ssh)
             let files = FileManager.default
             try? files.removeItem(atPath: Self.earlierDaemon)
             if files.contents(atPath: Self.helper) == payload && files.contents(atPath: Self.daemon) == plist {
@@ -252,6 +344,7 @@ final class StorageAccess: @unchecked Sendable {
         }
         if elevated { install() } else { privileged(install) }
         log(outcome)
+        log(sshOutcome)
         return outcome == "helper and daemon installed"
     }
 
