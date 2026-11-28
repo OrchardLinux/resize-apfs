@@ -27,25 +27,55 @@ public enum SystemSnapshots {
         return names.isEmpty ? [] : names.split(separator: "\n").map(String.init)
     }
 
+    /// The snapshot / is mounted from; "" for the live volume, nil when unknown.
+    public static func rootSnapshot() -> String? {
+        var buffer = [CChar](repeating: 0, count: 1024)
+        guard raf_root_snapshot(&buffer, buffer.count) == 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    /// The snapshot iOS boots from by its boot data: "com.apple.os.update-" and the
+    /// boot manifest hash, as snappy derives it.
+    public static func bootSnapshot() -> String? {
+        var buffer = [CChar](repeating: 0, count: 512)
+        guard raf_boot_manifest_hash(&buffer, buffer.count) == 0 else { return nil }
+        let hash = String(cString: buffer)
+        return hash.isEmpty ? nil : SystemSnapshot.updatePrefix + hash
+    }
+
     /// Combines the mounted volume's list with the on-disk metadata. Removable only
     /// when both agree it exists on exactly one system volume and neither the
     /// volume's boot (root_to) nor revert (revert_to) marker points at it.
     /// `minimumBytes` is iOS's own minimum query with the snapshot in place;
-    /// `allocatedBytes` what the container uses in all.
-    public static func state(mounted: [String], report: APFSSnapshotReport?, minimumBytes: Int64?,
+    /// `allocatedBytes` what the container uses in all. `root`: the snapshot / is
+    /// mounted from. iOS runs from it, so it is reported instead of orig-fs, and
+    /// never as removable.
+    public static func state(mounted: [String], root: String? = nil, report: APFSSnapshotReport?, minimumBytes: Int64?,
                              allocatedBytes: Int64? = nil) -> SystemSnapshot {
+        if let root, !root.isEmpty {
+            let held = report.flatMap { report in
+                located(root, in: report).flatMap { heldBytes(by: $0.1, in: $0.0, report: report, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes) }
+            }
+            return SystemSnapshot(name: root, present: true, removable: false, heldBytes: held, mountedAsSystem: true)
+        }
         guard mounted.contains(name) else { return SystemSnapshot(name: name, present: false, removable: false) }
         guard let report else { return SystemSnapshot(name: name, present: true, removable: false) }
-        let holders = report.volumes.filter { volume in volume.snapshots.contains { $0.name == name } }
-        let system = holders.filter { $0.role == 0x0001 }
-        guard let volume = system.count == 1 ? system[0] : (holders.count == 1 ? holders[0] : nil),
-              let snapshot = volume.snapshots.first(where: { $0.name == name }) else {
+        guard let (volume, snapshot) = located(name, in: report) else {
             return SystemSnapshot(name: name, present: true, removable: false)
         }
         let removable = !snapshot.isRootTo && !snapshot.isRevertTo
         return SystemSnapshot(name: name, present: true, removable: removable,
                               heldBytes: heldBytes(by: snapshot, in: volume, report: report, minimumBytes: minimumBytes,
                                                    allocatedBytes: allocatedBytes))
+    }
+
+    /// The one system volume (or the one volume) holding a snapshot of that name.
+    static func located(_ snapshotName: String, in report: APFSSnapshotReport) -> (APFSSnapshotReport.VolumeDetail, APFSSnapshotReport.SnapshotDetail)? {
+        let holders = report.volumes.filter { volume in volume.snapshots.contains { $0.name == snapshotName } }
+        let system = holders.filter { $0.role == 0x0001 }
+        guard let volume = system.count == 1 ? system[0] : (holders.count == 1 ? holders[0] : nil),
+              let snapshot = volume.snapshots.first(where: { $0.name == snapshotName }) else { return nil }
+        return (volume, snapshot)
     }
 
     /// iOS's minimum minus the minimum without this snapshot; 0 when it is not
@@ -94,7 +124,7 @@ public enum SystemSnapshots {
         guard applicable, !source.isFixture, let names = mounted() else { return }
         let report = try? report(source, inspection)
         let minimum = inspection.layout.minimumContainerBytes, used = inspection.layout.allocatedBytes
-        inspection.layout.systemSnapshot = state(mounted: names, report: report, minimumBytes: minimum, allocatedBytes: used)
+        inspection.layout.systemSnapshot = state(mounted: names, root: rootSnapshot(), report: report, minimumBytes: minimum, allocatedBytes: used)
         inspection.layout.snapshotVolumes = report.map { volumes($0, minimumBytes: minimum, allocatedBytes: used) }
     }
 

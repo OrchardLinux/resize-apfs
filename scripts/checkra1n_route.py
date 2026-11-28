@@ -22,6 +22,7 @@ operation journal under /var/root/Library/ResizeAPFS stays, as on the palera1n r
 """
 import os
 import pathlib
+import select
 import shlex
 import shutil
 import subprocess
@@ -270,6 +271,45 @@ def wait_for_ssh(udid=None, timeout=300, sleep=time.sleep, now=time.monotonic, p
     raise ValueError(hint.format(last))
 
 
+class Restarted(Exception):
+    """The device restarted without checkra1n, as the app does after renaming iOS's update
+    snapshot to orig-fs: the session starts over with checkra1n."""
+
+
+RESTARTED = ('The device restarted, as the app said it would. Starting it with checkra1n again; '
+             'Resize APFS then offers to remove orig-fs.')
+
+
+def checkra1n_gone(udid=None, connect=None, port=SSH_PORT):
+    """True once the device runs iOS but refuses checkra1n's SSH port: it restarted without
+    checkra1n. A device that is not listed (restarting, unplugged) or does not answer (locked)
+    is not that, or not yet."""
+    try:
+        (connect or usbmux.connect)(port, udid).close()
+    except usbmux.Refused:
+        return True
+    except usbmux.UsbmuxError:
+        return False
+    return False
+
+
+def ask_or_restart(prompt, gone=None, wait=select.select, stdin=None, poll=2):
+    """Read one line from the terminal, watching meanwhile for a restart without checkra1n
+    (then Restarted), so the person is not asked to type done for a device that left."""
+    stdin = stdin or sys.stdin
+    print(prompt, end='', flush=True)
+    while True:
+        ready, _, _ = wait([stdin], [], [], poll)
+        if ready:
+            line = stdin.readline()
+            if not line:
+                raise EOFError
+            return line.rstrip('\n')
+        if (gone or checkra1n_gone)():
+            print(flush=True)
+            raise Restarted
+
+
 PROMPT = 'Resize APFS is on the Home Screen. When you are done, type done and press Enter to take it off the device: '
 RETRY_SECONDS = 3
 
@@ -281,11 +321,11 @@ def ask_to_remove(ask):
         print('Resize APFS stays on the device.', flush=True)
 
 
-def leave(session, ask, sleep=time.sleep, app_path=APP):
+def leave(session, ask, sleep=time.sleep, app_path=APP, gone=None):
     """After the user types `done`: remove the app once the helper clearly says no resize
     runs. A device that does not answer is asked again every few seconds, without a time
     limit, so cleanup never follows silence; Ctrl-C ends the wait and removes nothing. A
-    running resize asks again."""
+    running resize asks again. A device that restarted without checkra1n raises Restarted."""
     ask_to_remove(ask)
     waiting = False
     while True:
@@ -294,6 +334,8 @@ def leave(session, ask, sleep=time.sleep, app_path=APP):
         if outcome == 'removed':
             return
         if outcome == 'unanswered':
+            if (gone or checkra1n_gone)():
+                raise Restarted
             if not waiting:
                 print('Waiting for the device to answer. Unlock it if it is locked.', flush=True)
                 waiting = True
@@ -304,8 +346,17 @@ def leave(session, ask, sleep=time.sleep, app_path=APP):
         ask_to_remove(ask)
 
 
-def run(executable, ask=input):
+def run(executable, ask=None):
     app, helper = payload()
+    while True:
+        try:
+            return session_round(executable, app, helper, ask or ask_or_restart)
+        except Restarted:
+            print(RESTARTED, flush=True)
+
+
+def session_round(executable, app, helper, ask):
+    """One boot with checkra1n and one session, until the app is off the device again."""
     work = ROOT / '.work'
     work.mkdir(exist_ok=True, mode=0o700)
     # The boot ends when the device's SSH server answers (or checkra1n fails or exits).

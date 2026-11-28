@@ -67,7 +67,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
 public enum MockScenario: String, Codable, CaseIterable, Sendable {
     case normal, freeSpace, mismatch, linuxBlocked, longSilence, disconnect
     case resizeError, partitionError, verificationError, workerCrash, rejectedSizing, noPrivileges, invalidLayout
-    case snapshot, snapshotProtected
+    case snapshot, snapshotProtected, updateSnapshot
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -86,6 +86,7 @@ public enum MockScenario: String, Codable, CaseIterable, Sendable {
         case .invalidLayout: return "GPT copies disagree"
         case .snapshot: return "orig-fs snapshot holds space (iOS 12-14)"
         case .snapshotProtected: return "orig-fs is the snapshot iOS reverts to"
+        case .updateSnapshot: return "iOS runs from its update snapshot (stock checkra1n boot)"
         }
     }
 }
@@ -141,6 +142,8 @@ public protocol ResizeService: Sendable {
     func configureMock(_ request: ScenarioRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
     func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
     func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
+    /// Renames the update snapshot iOS runs from to orig-fs; the device restarts.
+    func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
 }
 
 public extension ResizeService {
@@ -170,6 +173,9 @@ public extension ResizeService {
     func takeSnapshot(_ request: SnapshotRequest) async throws -> ServiceSnapshot {
         try await withCheckedThrowingContinuation { c in takeSnapshot(request) { c.resume(with: $0) } }
     }
+    func renameSnapshot(_ request: SnapshotRequest) async throws -> ServiceSnapshot {
+        try await withCheckedThrowingContinuation { c in renameSnapshot(request) { c.resume(with: $0) } }
+    }
 }
 
 public struct HTTPResizeService: ResizeService {
@@ -183,6 +189,7 @@ public struct HTTPResizeService: ResizeService {
     public func configureMock(_ request: ScenarioRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("admin/scenario", encoding: request, completion: completion) }
     public func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("snapshots/remove", encoding: request, completion: completion) }
     public func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("snapshots/take", encoding: request, completion: completion) }
+    public func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("snapshots/rename", encoding: request, completion: completion) }
 
     private func send<T: Decodable, B: Encodable>(_ path: String, encoding body: B, completion: @escaping ServiceCompletion<T>) {
         let data: Data
@@ -223,4 +230,5 @@ public struct UnavailableDeviceService: ResizeService {
     public func configureMock(_ request: ScenarioRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
     public func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
     public func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
+    public func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
 }

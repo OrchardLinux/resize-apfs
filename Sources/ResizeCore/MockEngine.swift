@@ -10,6 +10,8 @@ public actor MockEngine {
         var operation: Operation?
         var scenario: MockScenario
         var timeScale: Double
+        /// After a rename of the update snapshot: when the simulated restart ends.
+        var restartAt: Date?
     }
     private var record: Record
     private var pendingPlans: [UUID: ResizePlan] = [:]
@@ -36,6 +38,16 @@ public actor MockEngine {
     }
 
     public func snapshot(at now: Date = Date(), allowOutage: Bool = true) throws -> ServiceSnapshot {
+        if let restart = record.restartAt, now >= restart {
+            // As after the device's restart: iOS runs from the live volume and orig-fs
+            // is checkra1n's snapshot, which can be removed.
+            let held = record.layout.systemSnapshot?.heldBytes
+            record.layout.systemSnapshot = SystemSnapshot(present: true, removable: true, heldBytes: held)
+            record.layout.snapshotVolumes = StorageLayout.mockSnapshotVolumes(orig: SnapshotVolume.Entry(name: SystemSnapshot.originalName, bootsFrom: false, revertsTo: false, heldBytes: held))
+            record.layout.revision = UUID()
+            record.restartAt = nil
+            try save()
+        }
         if allowOutage, record.scenario == .disconnect, let op = record.operation, op.isActive {
             let elapsed = now.timeIntervalSince(op.startedAt) / record.timeScale
             if elapsed >= 3 && elapsed < 9 { throw ResizeError("Simulated connection interruption. The independent worker continues.") }
@@ -103,6 +115,19 @@ public actor MockEngine {
         record.layout.snapshotVolumes = StorageLayout.mockSnapshotVolumes(orig: nil)
         record.layout.minimumContainerBytes = alignDown(19_500_000_000, to: record.layout.sectorSize)
         record.layout.revision = UUID()
+        try save()
+        return try snapshot(at: now, allowOutage: false)
+    }
+
+    /// As on the device: only the update snapshot iOS runs from, then a simulated restart.
+    public func renameSnapshot(_ request: SnapshotRequest, at now: Date = Date()) throws -> ServiceSnapshot {
+        try ensureIdle()
+        guard request.revision == record.layout.revision else { throw ResizeError("Storage changed. Inspect it again; the snapshot was not renamed.") }
+        guard let system = record.layout.systemSnapshot, system.renamable, system.name == request.name else {
+            throw ResizeError("There is no snapshot \(request.name) that iOS runs from. Nothing was renamed.")
+        }
+        record.layout.systemSnapshot = SystemSnapshot(present: true, removable: false, heldBytes: system.heldBytes, restartPending: true)
+        record.restartAt = now.addingTimeInterval(5 * record.timeScale)
         try save()
         return try snapshot(at: now, allowOutage: false)
     }

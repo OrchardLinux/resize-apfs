@@ -104,6 +104,8 @@ final class HTTPServer: @unchecked Sendable {
                 data = try encoder.encode(try await engine.acknowledge(decoder.decode(AcknowledgeRequest.self, from: body)))
             case ("POST", "/snapshots/remove"):
                 data = try encoder.encode(try await engine.removeSnapshot(decoder.decode(SnapshotRequest.self, from: body)))
+            case ("POST", "/snapshots/rename"):
+                data = try encoder.encode(try await engine.renameSnapshot(decoder.decode(SnapshotRequest.self, from: body)))
             case ("POST", "/snapshots/take"):
                 data = try encoder.encode(try await engine.takeSnapshot(decoder.decode(SnapshotRequest.self, from: body)))
             case ("POST", "/admin/scenario"):

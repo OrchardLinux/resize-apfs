@@ -116,6 +116,7 @@ struct Pages {
         case .checking: return connection()
         case .ready: break
         }
+        if model.restarting { return restarting() }
         switch model.state {
         case .loading: views += connection()
         case .overview: views += overview()
@@ -204,6 +205,17 @@ struct Pages {
 
     // MARK: Connection
 
+    /// After the update snapshot was renamed: the device restarts, and the terminal
+    /// starts checkra1n again.
+    private func restarting() -> [UIView] {
+        let heading = label("Restarting", Theme.font(m.title, .semibold, .largeTitle), Theme.ink)
+        heading.accessibilityTraits = .header
+        heading.accessibilityIdentifier = "restartingHeading"
+        return [statusHeading(StatusBadge(.working, size: m.badge), heading, [
+            "The snapshot is now orig-fs. The device restarts in a moment. Then follow the terminal: after checkra1n, Resize APFS opens again and offers to remove orig-fs.",
+        ])]
+    }
+
     private func connection() -> [UIView] {
         let heading = label(model.isSimulator ? "Connect to the mock service" : "Connecting to storage helper",
                             Theme.font(m.title, .semibold, .largeTitle), Theme.ink)
@@ -277,8 +289,8 @@ struct Pages {
         let used = max(0, layout.allocatedBytes - held)
         let usage = UsageBar(total: layout.containerBytes, parts: [(used, Theme.blue), (held, Theme.snapshot)])
         var legend: [UIView] = [LegendRow(m, swatch: Theme.blue, title: "Used by \(osName)", value: Capacity.gb(used))]
-        if let system, system.present, system.removable {
-            legend.append(LegendRow(m, swatch: held > 0 ? Theme.snapshot : nil, title: "Held by snapshot \(system.name)",
+        if let system, system.present, system.removable || system.renamable {
+            legend.append(LegendRow(m, swatch: held > 0 ? Theme.snapshot : nil, title: system.renamable ? "Held by system snapshot" : "Held by snapshot \(system.name)",
                                     value: system.heldBytes == nil ? "Present" : Capacity.gb(held), indent: held == 0))
         }
         legend.append(LegendRow(m, swatch: Theme.track, title: "Free", value: Capacity.gb(layout.freeInsideBytes)))
@@ -303,6 +315,13 @@ struct Pages {
 
     /// The yellow offer to remove the system snapshot, in the overview and the editor.
     func snapshotOffer(_ layout: StorageLayout, editor: Bool) -> UIView? {
+        if let system = layout.systemSnapshot, system.renamable {
+            guard !editor else { return nil }
+            let held = system.heldBytes.flatMap { $0 > 0 ? Capacity.gb($0) : nil }
+            return WarningBox(m, icon: .history, title: held.map { "System snapshot holds \($0)" } ?? "System snapshot holds space",
+                              paragraphs: ["\(osName) runs from it, so it can’t be removed yet. Resize APFS renames it to orig-fs and restarts the device; after that, removing it frees the space."],
+                              action: (title: "Rename and restart…", identifier: "renameSnapshot", run: { [weak root] in root?.confirmRenameSnapshot() }, enabled: !model.busy))
+        }
         // A snapshot known to hold nothing (just taken) is not worth an offer.
         guard let system = layout.systemSnapshot, system.present, system.removable, system.heldBytes != 0 else { return nil }
         let held = system.heldBytes.flatMap { $0 > 0 ? Capacity.gb($0) : nil }
@@ -564,6 +583,7 @@ struct Pages {
         case .failed: return [ActionButton(title: "Try again", identifier: "tryAgain") { [model] in model.retryAccess() }]
         case .ready: break
         }
+        if model.restarting { return [] }
         switch model.state {
         case .overview:
             var views: [UIView] = []

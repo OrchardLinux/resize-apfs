@@ -180,6 +180,28 @@ final class ResizeAPFSUITests: XCTestCase {
         XCTAssertTrue(app.buttons["adjustSize"].isEnabled)
     }
 
+    /// resize-apfs#28: iOS runs from its update snapshot. Rename and restart, then the
+    /// usual orig-fs removal is offered.
+    func testRenamingTheUpdateSnapshotThenRemovingOrigFS() throws {
+        try reset("updateSnapshot", scale: 1)
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["renameSnapshot"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["takeSnapshot"].exists, "no orig-fs to take while iOS runs from a snapshot")
+        let offer = XCTAttachment(screenshot: app.screenshot())
+        offer.name = "Update snapshot offer"; offer.lifetime = .keepAlways; add(offer)
+        app.buttons["renameSnapshot"].tap()
+        XCTAssertTrue(app.buttons["Restart"].waitForExistence(timeout: 3))
+        let dialog = XCTAttachment(screenshot: app.screenshot())
+        dialog.name = "Rename and restart"; dialog.lifetime = .keepAlways; add(dialog)
+        app.buttons["Restart"].tap()
+        XCTAssertTrue(app.staticTexts["restartingHeading"].waitForExistence(timeout: 5))
+        let restarting = XCTAttachment(screenshot: app.screenshot())
+        restarting.name = "Restarting"; restarting.lifetime = .keepAlways; add(restarting)
+        XCTAssertFalse(app.buttons["adjustSize"].exists)
+        XCTAssertTrue(app.buttons["removeSnapshot"].waitForExistence(timeout: 20), "after the restart, orig-fs can be removed")
+    }
+
     func testHeartbeatRemainsFreshDuringLongResize() throws {
         try reset("longSilence", scale: 0.4)
         let app = XCUIApplication()

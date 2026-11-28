@@ -117,9 +117,17 @@ configuration and disabled network listeners.
 over checkra1n's SSH server, for one session only. On the device it uses only
 `sh`, `mkdir`, `cat`, `chmod`, `rm` and `kill`.
 
-Nothing goes to the system partition. A stock checkra1n boot mounts the system snapshot
-read-only (`mount -uw /` fails with EBUSY), and making it writable means checkra1n's
-"Install Cydia", which renames the snapshot: the session never asks for that. The app is
+Nothing is copied to the system partition. A stock checkra1n boot mounts / from iOS's
+update snapshot (`com.apple.os.update-` and the boot manifest hash; `mount -uw /` fails
+with EBUSY), and that snapshot keeps APFS from shrinking past what the system used when
+it was taken. The session never asks for checkra1n's "Install Cydia". Instead the app
+offers "Rename and restart": the helper renames that snapshot to `orig-fs`, as Install
+Cydia does (`fs_snapshot_rename` on `/`, which checkra1n's kernel patches allow for the
+mounted snapshot), only when `statfs("/")` shows / mounted from it and the boot data
+names the same snapshot. It then takes the app off the Home Screen and restarts the
+device. Without a snapshot of that name iOS boots the live system volume, and the next
+session offers to remove `orig-fs`. If the rename fails, nothing changes and the device
+does not restart. The app is
 registered as an unsandboxed system app from the data partition, as checkra1n 0.12.4
 registers its own loader on every boot: its post-mount hook runs
 `/binpack/usr/bin/uicache --path /var/binpack/Applications/loader.app/`, with the loader

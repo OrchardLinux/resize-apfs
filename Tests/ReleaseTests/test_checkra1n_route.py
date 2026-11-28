@@ -259,6 +259,29 @@ class UsbmuxTests(unittest.TestCase):
         self.assertIsNone(checkra1n_route.ssh_problem(connect=serving(b'SSH-2.0-dropbear\r\n')))
         self.assertEqual(checkra1n_route.ssh_problem(connect=serving(b'')), 'no SSH greeting')
 
+    def test_only_a_refused_port_on_a_listed_device_means_it_restarted(self):
+        def refusing(port, udid):
+            raise usbmux.Refused('refused')
+        def unlisted(port, udid):
+            raise usbmux.UsbmuxError('No iOS device is connected over USB.')
+        self.assertTrue(checkra1n_route.checkra1n_gone(connect=refusing))
+        self.assertFalse(checkra1n_route.checkra1n_gone(connect=unlisted), 'restarting or unplugged: not yet')
+        self.assertFalse(checkra1n_route.checkra1n_gone(connect=lambda port, udid: socket.socketpair()[0]), 'locked but listening')
+
+    def test_the_prompt_ends_when_the_device_restarts(self):
+        output, polls = io.StringIO(), []
+        def nothing_typed(read, write, error, timeout):
+            polls.append(timeout)
+            return [], [], []
+        with mock.patch('sys.stdout', output), self.assertRaises(checkra1n_route.Restarted):
+            checkra1n_route.ask_or_restart('type done: ', gone=lambda: len(polls) >= 3, wait=nothing_typed, stdin=io.StringIO())
+        self.assertEqual(len(polls), 3)
+        self.assertTrue(output.getvalue().startswith('type done: '))
+        typed = io.StringIO('done\n')
+        with mock.patch('sys.stdout', io.StringIO()):
+            answer = checkra1n_route.ask_or_restart('type done: ', gone=lambda: True, wait=lambda r, w, e, t: (r, [], []), stdin=typed)
+        self.assertEqual(answer, 'done', 'what is typed wins over the check')
+
     def test_a_device_without_the_ssh_server_has_not_booted(self):
         self.serve(refuse=True)
         self.assertIn('refused', checkra1n_route.ssh_problem())
@@ -283,6 +306,10 @@ class Recorder:
 
 class SessionTests(unittest.TestCase):
     def setUp(self):
+        # No real device is asked whether it restarted.
+        patcher = mock.patch.object(checkra1n_route, 'checkra1n_gone', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.work = pathlib.Path(self.temporary.name)
@@ -431,6 +458,24 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(prompts), 1)
         self.assertEqual(output.getvalue().count('Waiting for the device to answer.'), 1)
         self.assertEqual(output.getvalue().count('Removed.'), 1)
+
+    def test_a_restart_after_the_rename_starts_checkra1n_again(self):
+        rounds, output = [], io.StringIO()
+        def session_round(executable, app, helper, ask):
+            rounds.append(executable)
+            if len(rounds) == 1:
+                raise checkra1n_route.Restarted
+        with mock.patch.object(checkra1n_route, 'payload', return_value=(self.app, self.helper)), \
+                mock.patch.object(checkra1n_route, 'session_round', side_effect=session_round), mock.patch('sys.stdout', output):
+            checkra1n_route.run('checkra1n', ask=answering([]))
+        self.assertEqual(rounds, ['checkra1n', 'checkra1n'])
+        self.assertEqual(output.getvalue().count('The device restarted, as the app said it would.'), 1)
+
+    def test_a_silent_device_that_restarted_after_done_starts_over(self):
+        session, commands = self.silent_then([255] * 5)
+        with mock.patch('sys.stdout', io.StringIO()), self.assertRaises(checkra1n_route.Restarted):
+            checkra1n_route.leave(session, ask=lambda p: 'done', sleep=lambda s: None, gone=lambda: True)
+        self.assertFalse(any('kill' in c or '--unregister-app' in c for c in commands), 'nothing to clean up on a restarted device')
 
     def test_leftovers_are_removed_from_the_session_folder_and_the_old_location(self):
         recorder = Recorder()
