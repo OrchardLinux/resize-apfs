@@ -24,8 +24,9 @@ class FakeSigner:
     def available(self):
         return self.is_available
 
-    def install(self, ipa, udid, ask):
+    def install(self, ipa, udid, ask, ssh=None):
         self.calls.append((ipa, udid))
+        self.ssh = ssh
 
 
 class RunTests(unittest.TestCase):

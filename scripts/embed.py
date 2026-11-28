@@ -7,7 +7,10 @@ The official Dopamine release (tools.py pins it by size and SHA-256) stays as it
 - Info.plist loses Dopamine's scene configuration, so Dopamine's own interface never appears,
   and takes the name, icon, launch screen and fonts of Resize APFS;
 - the Resize APFS resources and the storage helper (`resize-helper.payload`) are added.
-  Dopamine's own files all stay, its image catalog too: its code draws from it.
+  Dopamine's own files all stay, its image catalog too: its code draws from it;
+- only with `--ssh` (ssh_resources): an SSH server for developers, `sshd` and `ssh-keygen`
+  from the pinned OpenSSH packages (tools.SSH), and the user's public key. The app installs
+  them on the device (App/StorageAccess.swift); without them it removes the server again.
 
 Nothing of Dopamine is rebuilt or removed. Everything here runs on the user's computer, on
 Linux and macOS, before the app is signed with the user's Apple ID (sideload.py).
@@ -18,6 +21,7 @@ import shutil
 import struct
 import zipfile
 
+import tools
 from image_format import require
 
 LIBRARY = '@executable_path/Frameworks/ResizeAccess.dylib'
@@ -36,10 +40,23 @@ INFO_KEYS = ('CFBundleDisplayName', 'CFBundleName', 'CFBundleShortVersionString'
              'UISupportedInterfaceOrientations~iphone', 'NSPhotoLibraryUsageDescription')
 SCENES = 'UIApplicationSceneManifest'
 
+# In front of each SSH program in the bundle, like the helper's prefix: signing the app with an
+# Apple ID then leaves the program's own signature and entitlements alone.
+SSH_PREFIX = b'RESIZE-APFS-SSH\n'
+# The bundle resource of each program, and of the public key; App/StorageAccess.swift reads them.
+SSH_PAYLOADS = {'sshd': 'ssh-sshd.payload', 'ssh-keygen': 'ssh-keygen.payload'}
+SSH_KEYS = 'ssh-authorized_keys'
+PUBLIC_KEYS = ('id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub')
+# The libraries in /var/jb/usr/lib of Dopamine's bootstrap (bootstrap_*.tar.zst) that the SSH
+# programs load; their @rpath is /var/jb/usr/lib. Everything else they load must be iOS's own.
+BOOTSTRAP_LIBRARIES = ('@rpath/libiosexec.1.dylib', '@rpath/libcrypt.2.dylib', '@rpath/libpam.2.dylib',
+                       '@rpath/libmd.0.dylib', '@rpath/libcrypto.3.dylib')
+
 MH_MAGIC_64 = 0xfeedfacf
 FAT_MAGIC = 0xcafebabe
 LC_SEGMENT_64 = 0x19
 LC_LOAD_DYLIB = 0xc
+LC_LOAD_WEAK_DYLIB = 0x80000018
 HEADER = 32
 
 
@@ -96,6 +113,47 @@ def add_library(data, path=LIBRARY):
     return bytes(result)
 
 
+def libraries(data):
+    """The libraries a 64-bit Mach-O loads, from its load commands."""
+    magic, _, _, _, count, size, _, _ = struct.unpack_from('<IiiIIIII', data)
+    require(magic == MH_MAGIC_64, 'The SSH program is not a 64-bit program.')
+    found, offset = [], HEADER
+    for _ in range(count):
+        command, length = struct.unpack_from('<II', data, offset)
+        require(length >= 8 and offset + length <= HEADER + size, 'The SSH program has damaged load commands.')
+        if command in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
+            start = offset + struct.unpack_from('<I', data, offset + 8)[0]
+            found.append(data[start:offset + length].split(b'\0', 1)[0].decode())
+        offset += length
+    return found
+
+
+def public_key(home=None):
+    """The user's SSH public key, the first of ~/.ssh/id_ed25519.pub, id_ecdsa.pub and id_rsa.pub."""
+    folder = pathlib.Path(home or pathlib.Path.home()) / '.ssh'
+    for name in PUBLIC_KEYS:
+        path = folder / name
+        if path.is_file():
+            key = path.read_text().strip()
+            require(key.startswith(('ssh-', 'ecdsa-')) and '\n' not in key, f'{path} is not an SSH public key.')
+            return key + '\n'
+    raise ValueError('--ssh needs your SSH public key, and there is none in ' + str(folder) +
+                     '. Make one with: ssh-keygen -t ed25519')
+
+
+def ssh_resources(home=None, provide=tools.provide_ssh):
+    """{bundle resource: content} for the opt-in SSH server: each program behind SSH_PREFIX,
+    and the user's public key. A program that needs a library Dopamine's bootstrap lacks is
+    refused here, not on the device."""
+    resources = {SSH_KEYS: public_key(home).encode()}
+    for name, data in provide().items():
+        missing = [library for library in libraries(data)
+                   if library not in BOOTSTRAP_LIBRARIES and not library.startswith(('/usr/lib/', '/System/'))]
+        require(not missing, f'The SSH program {name} needs libraries Dopamine does not have: ' + ', '.join(missing))
+        resources[SSH_PAYLOADS[name]] = SSH_PREFIX + data
+    return resources
+
+
 def unpack(ipa, folder):
     """The one app in `ipa`, unpacked under `folder`, and each archive member's mode."""
     folder = pathlib.Path(folder)
@@ -126,8 +184,9 @@ def pack(folder, output, modes):
     return output
 
 
-def merge(app, payload):
-    """Put Resize APFS (`payload`: out/device/access) into the unpacked Dopamine `app`."""
+def merge(app, payload, ssh=None):
+    """Put Resize APFS (`payload`: out/device/access) into the unpacked Dopamine `app`, and
+    the SSH server's files (`ssh`: ssh_resources) when given."""
     app, payload = pathlib.Path(app), pathlib.Path(payload)
     info = plistlib.loads((app / 'Info.plist').read_bytes())
     ours = plistlib.loads((payload / 'Info.plist').read_bytes())
@@ -153,11 +212,14 @@ def merge(app, payload):
     for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
         info.get(key, {}).get('CFBundlePrimaryIcon', {}).pop('CFBundleIconName', None)
     (app / 'Info.plist').write_bytes(plistlib.dumps(info))
+    for name, data in (ssh or {}).items():
+        (app / name).write_bytes(data)
 
 
-def prepared_ipa(ipa, work, payload):
-    """`work`/ResizeAPFS.ipa: the Dopamine `ipa` with Resize APFS in it, ready to be signed."""
+def prepared_ipa(ipa, work, payload, ssh=None):
+    """`work`/ResizeAPFS.ipa: the Dopamine `ipa` with Resize APFS in it, ready to be signed.
+    `ssh`: the SSH server's files (ssh_resources), only when the user asked for it."""
     work = pathlib.Path(work)
     app, modes = unpack(ipa, work / 'unpacked')
-    merge(app, payload)
+    merge(app, payload, ssh)
     return pack(work / 'unpacked', work / 'ResizeAPFS.ipa', modes)

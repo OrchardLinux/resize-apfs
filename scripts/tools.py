@@ -7,6 +7,7 @@ not downloaded again. Unpacked executables live under `tools/`. Every file is ch
 its pinned size and SHA-256 before it is used; nothing unverified is ever run.
 """
 import hashlib
+import io
 import os
 import pathlib
 import platform
@@ -88,6 +89,24 @@ PINS[('xtool', 'macos', 'arm64')] = PINS[('xtool', 'macos', 'x86_64')] = dict(
     executable_sha256='ebc400c1479accdd33da9f1905e11d0caaf400d0c087160ce916e4f243b06020')
 PINS[('palera1n', 'macos', 'x86_64')] = PINS[('palera1n', 'macos', 'arm64')]
 PINS[('checkra1n', 'macos', 'x86_64')] = PINS[('checkra1n', 'macos', 'arm64')]
+
+# OpenSSH 9.7p1 from Procursus's rootless repository, for the opt-in SSH server of the route
+# without DFU (launcher.py --ssh, embed.py). Two programs are taken from the packages; every
+# library they load is already in Dopamine's bootstrap (embed.BOOTSTRAP_LIBRARIES).
+# Procursus has no rootless libtommath or libtomcrypt, so its dropbear cannot be used.
+PROCURSUS = 'https://apt.procurs.us/pool/main/iphoneos-arm64-rootless/1800'
+SSH = {
+    'sshd': dict(
+        url=PROCURSUS + '/openssh/openssh-server_9.7p1-1_iphoneos-arm64.deb', size=381_430,
+        sha256='98ee1f2ee0987bccb12a24f84010238920d2677c1c17141fb90b54a34934dd9c', package='deb',
+        member='var/jb/usr/sbin/sshd',
+        executable_sha256='763b27046d6720a4383c783be04f7106930c901d0257752ef069a5164e2af6f6'),
+    'ssh-keygen': dict(
+        url=PROCURSUS + '/openssh/openssh-client_9.7p1-1_iphoneos-arm64.deb', size=740_078,
+        sha256='fe5431b7dcbd164854df6e6cd881c573499eaa685c40b99146bb4106e17f16bc', package='deb',
+        member='var/jb/usr/bin/ssh-keygen',
+        executable_sha256='59953f9ce6c92918c78200e72ba24308228cb1d58c083f5a7a4eda9ff8609608'),
+}
 
 OVERRIDES = {'palera1n': 'PALERA1N', 'checkra1n': 'CHECKRA1N', 'dopamine': 'DOPAMINE', 'xtool': 'XTOOL'}
 
@@ -220,3 +239,59 @@ def provide(tool, root=None, fetch=None):
         shutil.rmtree(bundle) if bundle.is_dir() else bundle.unlink()
     unpack(package_path(pin, root, fetch), pin, bundle)
     return executable
+
+
+def ar_members(data):
+    """{name: content} of a Unix ar archive, the outer format of a Debian package."""
+    require(data.startswith(b'!<arch>\n'), 'The package is not a Debian package.')
+    members, offset = {}, 8
+    while offset + 60 <= len(data):
+        header = data[offset:offset + 60]
+        require(header[58:60] == b'`\n', 'The Debian package is damaged.')
+        name = header[:16].decode().strip().rstrip('/')
+        size = int(header[48:58].decode().strip())
+        members[name] = data[offset + 60:offset + 60 + size]
+        offset += 60 + size + size % 2
+    return members
+
+
+def unzstd(data, run=subprocess.run):
+    """Zstandard-compressed `data` decompressed: with Python 3.14's module, else the zstd program."""
+    try:
+        from compression import zstd
+        return zstd.decompress(data)
+    except ImportError:
+        pass
+    try:
+        result = run(['zstd', '-dc'], input=data, capture_output=True, timeout=120)
+    except FileNotFoundError:
+        raise ValueError('Unpacking the SSH server needs the zstd program. Install zstd and try again.')
+    require(result.returncode == 0, 'zstd could not unpack the package.')
+    return result.stdout
+
+
+def deb_member(package, member, run=subprocess.run):
+    """The content of the file `member` (a path without leading ./) in the Debian `package`."""
+    members = ar_members(pathlib.Path(package).read_bytes())
+    names = [name for name in members if name.startswith('data.tar')]
+    require(len(names) == 1, 'The Debian package has no data archive.')
+    data = members[names[0]]
+    if names[0].endswith('.zst'):
+        data = unzstd(data, run)
+    # tarfile itself reads uncompressed, gzip and xz archives.
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for info in archive.getmembers():
+            if info.name.removeprefix('./') == member and info.isfile():
+                return archive.extractfile(info).read()
+    raise ValueError(f'The package has no {member}.')
+
+
+def provide_ssh(root=None, fetch=None, run=subprocess.run):
+    """{program: content} of the pinned SSH programs, each checked against its pinned SHA-256."""
+    programs = {}
+    for name, pin in SSH.items():
+        data = deb_member(package_path(pin, root, fetch), pin['member'], run)
+        require(hashlib.sha256(data).hexdigest() == pin['executable_sha256'],
+                f'The unpacked {name} does not match its pinned checksum.')
+        programs[name] = data
+    return programs
