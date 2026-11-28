@@ -47,6 +47,8 @@ final class StorageAccess: @unchecked Sendable {
     static let sshd = "/var/jb/usr/libexec/resize-apfs-sshd"
     static let sshKeygen = "/var/jb/usr/libexec/resize-apfs-ssh-keygen"
     static let sshDaemon = "/var/jb/Library/LaunchDaemons/org.orchardlinux.resize-apfs.ssh.plist"
+    /// What the SSH server says when it starts or fails to.
+    static let sshLog = folder + "/ssh.log"
     /// OpenSSH's own folder in the jailbreak root, for the host key and the developer's key.
     static let sshFolder = "/var/jb/etc/ssh"
     static let sshHostKey = sshFolder + "/ssh_host_ed25519_key"
@@ -236,18 +238,33 @@ final class StorageAccess: @unchecked Sendable {
     /// key is made the first time it starts.
     private func sshPlist() -> Data? {
         let key = Self.sshHostKey
-        let serve = [Self.sshd, "-D", "-f", "/dev/null", "-o", "ListenAddress=127.0.0.1:22", "-o", "HostKey=" + key,
+        // As Procursus's own OpenSSH runs: launchd holds the socket and starts one sshd per
+        // connection (inetd mode). Only on 127.0.0.1, so it is reachable over USB, not Wi-Fi.
+        let serve = [Self.sshd, "-i", "-e", "-f", "/dev/null", "-o", "HostKey=" + key,
                      "-o", "AuthorizedKeysFile=" + Self.sshKeys, "-o", "PermitRootLogin=prohibit-password",
                      "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "UsePAM=no"]
-        let script = "[ -s \(key) ] || { rm -f \(key) \(key).pub; \(Self.sshKeygen) -q -t ed25519 -N '' -C '' -f \(key) </dev/null; }; "
+        let script = "[ -s \(key) ] || { rm -f \(key) \(key).pub; \(Self.sshKeygen) -q -t ed25519 -N '' -C '' -f \(key) </dev/null >/dev/null; }; "
             + "exec " + serve.joined(separator: " ")
         let plist: [String: Any] = [
             "Label": "org.orchardlinux.resize-apfs.ssh",
+            "Program": "/var/jb/bin/sh",
             "ProgramArguments": ["/var/jb/bin/sh", "-c", script],
-            "RunAtLoad": true, "KeepAlive": true, "ThrottleInterval": 30,
+            "Sockets": ["Listener": ["SockNodeName": "127.0.0.1", "SockServiceName": "22"]],
+            "inetdCompatibility": ["Wait": false],
+            "SessionCreate": true, "ExecuteAllowed": true,
+            "POSIXSpawnType": "Interactive", "ProcessType": "Interactive",
             "UserName": "root", "GroupName": "wheel",
+            // Not StandardOutPath: in inetd mode standard output is the connection.
+            "StandardErrorPath": Self.sshLog,
         ]
         return try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    }
+
+    /// The end of the SSH server's log, for the app's log: what it said when it last started.
+    private func sshLogTail() -> String {
+        guard let data = FileManager.default.contents(atPath: Self.sshLog), !data.isEmpty,
+              let text = String(data: data.suffix(600), encoding: .utf8) else { return "" }
+        return "; ssh.log ends: " + text.replacingOccurrences(of: "\n", with: " | ")
     }
 
     /// Puts the SSH server in place when the app carries it, else removes it. Run as root.
@@ -262,7 +279,7 @@ final class StorageAccess: @unchecked Sendable {
         }
         if files.contents(atPath: Self.sshd) == ssh.sshd && files.contents(atPath: Self.sshKeygen) == ssh.keygen
             && files.contents(atPath: Self.sshKeys) == ssh.keys && files.contents(atPath: Self.sshDaemon) == plist {
-            return "SSH server is in place"
+            return "SSH server is in place" + sshLogTail()
         }
         for folder in [(Self.sshd as NSString).deletingLastPathComponent, Self.sshFolder,
                        (Self.sshDaemon as NSString).deletingLastPathComponent] {
@@ -271,7 +288,7 @@ final class StorageAccess: @unchecked Sendable {
         let done = chown(Self.sshFolder, 0, 0) == 0 && chmod(Self.sshFolder, 0o755) == 0
             && write(ssh.sshd, to: Self.sshd, mode: 0o755) && write(ssh.keygen, to: Self.sshKeygen, mode: 0o755)
             && write(ssh.keys, to: Self.sshKeys, mode: 0o600) && write(plist, to: Self.sshDaemon, mode: 0o644)
-        return done ? "SSH server installed (127.0.0.1:22, key only)" : "could not install the SSH server: \(String(cString: strerror(errno)))"
+        return done ? "SSH server installed (127.0.0.1:22, key only)" + sshLogTail() : "could not install the SSH server: \(String(cString: strerror(errno)))"
     }
 
     /// The launch daemon: the helper serving this app, started with every screen restart

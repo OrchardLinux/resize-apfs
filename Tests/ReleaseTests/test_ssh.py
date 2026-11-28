@@ -186,7 +186,10 @@ class EmbedTests(unittest.TestCase):
 
     def test_the_daemon_listens_only_on_the_device_itself_and_takes_keys_only(self):
         app = (ROOT / 'App/StorageAccess.swift').read_text()
-        for option in ('ListenAddress=127.0.0.1:22', 'PasswordAuthentication=no', 'KbdInteractiveAuthentication=no',
+        # launchd holds the socket, only on 127.0.0.1, and starts sshd per connection.
+        self.assertIn('"SockNodeName": "127.0.0.1", "SockServiceName": "22"', app)
+        self.assertIn('"-i"', app)
+        for option in ('PasswordAuthentication=no', 'KbdInteractiveAuthentication=no',
                        'PermitRootLogin=prohibit-password'):
             self.assertIn(option, app)
 
