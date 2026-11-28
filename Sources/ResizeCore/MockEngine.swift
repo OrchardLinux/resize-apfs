@@ -111,7 +111,8 @@ public actor MockEngine {
             throw ResizeError("There is no snapshot \(request.name) to remove.")
         }
         guard system.removable else { throw ResizeError("iOS marked \(system.name) as the snapshot to revert to. It was not removed.") }
-        record.layout.systemSnapshot = SystemSnapshot(name: system.name, present: false, removable: false)
+        // Without iOS's update snapshot, orig-fs is what can be taken again.
+        record.layout.systemSnapshot = SystemSnapshot(name: system.isUpdate ? SystemSnapshot.originalName : system.name, present: false, removable: false)
         record.layout.snapshotVolumes = StorageLayout.mockSnapshotVolumes(orig: nil)
         record.layout.minimumContainerBytes = alignDown(19_500_000_000, to: record.layout.sectorSize)
         record.layout.revision = UUID()

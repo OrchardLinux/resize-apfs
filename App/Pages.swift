@@ -290,7 +290,7 @@ struct Pages {
         let usage = UsageBar(total: layout.containerBytes, parts: [(used, Theme.blue), (held, Theme.snapshot)])
         var legend: [UIView] = [LegendRow(m, swatch: Theme.blue, title: "Used by \(osName)", value: Capacity.gb(used))]
         if let system, system.present, system.removable || system.renamable {
-            legend.append(LegendRow(m, swatch: held > 0 ? Theme.snapshot : nil, title: system.renamable ? "Held by system snapshot" : "Held by snapshot \(system.name)",
+            legend.append(LegendRow(m, swatch: held > 0 ? Theme.snapshot : nil, title: system.isUpdate ? "Held by system snapshot" : "Held by snapshot \(system.name)",
                                     value: system.heldBytes == nil ? "Present" : Capacity.gb(held), indent: held == 0))
         }
         legend.append(LegendRow(m, swatch: Theme.track, title: "Free", value: Capacity.gb(layout.freeInsideBytes)))
@@ -325,6 +325,13 @@ struct Pages {
         // A snapshot known to hold nothing (just taken) is not worth an offer.
         guard let system = layout.systemSnapshot, system.present, system.removable, system.heldBytes != 0 else { return nil }
         let held = system.heldBytes.flatMap { $0 > 0 ? Capacity.gb($0) : nil }
+        // iOS's update snapshot while iOS runs from the live volume (checkra1n 0.12.4).
+        if system.isUpdate {
+            guard !editor else { return nil }
+            return WarningBox(m, icon: .history, title: held.map { "System snapshot holds \($0)" } ?? "System snapshot holds space",
+                              paragraphs: ["\(osName) doesn’t run from it, so Resize APFS can remove it now, without a restart. \(osName) then starts without it, as after checkra1n’s Install Cydia."],
+                              action: (title: "Remove snapshot…", identifier: "removeSnapshot", run: { [weak root] in root?.confirmRemoveSnapshot() }, enabled: !model.busy))
+        }
         let breaks = "breaks checkra1n’s Restore System until a new snapshot is taken."
         let title: String, detail: String
         if editor {

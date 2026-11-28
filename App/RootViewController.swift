@@ -276,7 +276,15 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
                                  action: "Restart") { [weak self] in self?.model.renameSnapshot() }, animated: true)
     }
     func confirmRemoveSnapshot() {
-        guard let name = model.layout?.systemSnapshot?.name else { return }
+        guard let system = model.layout?.systemSnapshot else { return }
+        let name = system.name
+        if system.isUpdate {
+            let further = system.heldBytes.flatMap { $0 > 0 ? "\(Capacity.gb($0)) further" : nil } ?? "further"
+            present(DialogController(title: "Remove system snapshot?",
+                                     message: "iOS then starts without it, as after checkra1n’s Install Cydia, and can shrink \(further). It can’t be brought back.",
+                                     action: "Remove") { [weak self] in self?.model.removeSnapshot() }, animated: true)
+            return
+        }
         present(DialogController(title: "Remove snapshot \(name)?",
                                  message: "checkra1n’s Restore System will no longer work until a new snapshot is taken. iOS can then shrink further.",
                                  action: "Remove") { [weak self] in self?.model.removeSnapshot() }, animated: true)

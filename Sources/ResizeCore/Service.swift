@@ -67,7 +67,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
 public enum MockScenario: String, Codable, CaseIterable, Sendable {
     case normal, freeSpace, mismatch, linuxBlocked, longSilence, disconnect
     case resizeError, partitionError, verificationError, workerCrash, rejectedSizing, noPrivileges, invalidLayout
-    case snapshot, snapshotProtected, updateSnapshot
+    case snapshot, snapshotProtected, updateSnapshot, updateSnapshotUnused
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -87,6 +87,7 @@ public enum MockScenario: String, Codable, CaseIterable, Sendable {
         case .snapshot: return "orig-fs snapshot holds space (iOS 12-14)"
         case .snapshotProtected: return "orig-fs is the snapshot iOS reverts to"
         case .updateSnapshot: return "iOS runs from its update snapshot (stock checkra1n boot)"
+        case .updateSnapshotUnused: return "iOS's update snapshot not in use (checkra1n 0.12.4)"
         }
     }
 }

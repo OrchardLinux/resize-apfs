@@ -39,17 +39,26 @@ final class SystemSnapshotTests: XCTestCase {
     /// checkra1n 0.12.4 on a J71 with iOS 12.5.7 (resize-apfs#28): the system volume
     /// is union-mounted over checkra1n's ramdisk and statfs gives "/dev/disk0s1s1"
     /// without a snapshot name. The update snapshot the boot data names is then the
-    /// one offered for renaming, and orig-fs is never offered to take beside it.
-    func testTheUpdateSnapshotTheBootDataNamesIsOfferedWhenStatfsNamesNone() throws {
+    /// one offered, for removal in place (iOS runs from the live volume, so nothing
+    /// needs a restart), and orig-fs is never offered to take beside it.
+    func testTheUpdateSnapshotTheBootDataNamesIsRemovableWhenStatfsNamesNone() throws {
         let update = SystemSnapshot.updatePrefix + "3AED434B"
         let r = report([volume("System", role: 1, oid: 1, live: 1_100_000, snapshots: [snap(update, tidemark: 3_870_000)]),
                         volume("Data", role: 0x40, oid: 2, live: 1_000_000, snapshots: [])])
         let state = try XCTUnwrap(SystemSnapshots.state(mounted: [update], root: "", boot: update, report: r, minimumBytes: 15_860_760_576,
                                                         allocatedBytes: 4_300_000_000))
         XCTAssertEqual(state.name, update)
-        XCTAssertTrue(state.renamable)
-        XCTAssertFalse(state.removable)
+        XCTAssertFalse(state.renamable)
+        XCTAssertTrue(state.removable)
+        XCTAssertTrue(state.isUpdate)
         XCTAssertGreaterThan(try XCTUnwrap(state.heldBytes), 0)
+        // Marked as what iOS boots from or reverts to: never removed.
+        for (rootTo, revertTo) in [(true, false), (false, true)] {
+            let marked = report([volume("System", role: 1, oid: 1, live: 1_100_000, snapshots: [snap(update, tidemark: 3_870_000, rootTo: rootTo, revertTo: revertTo)])])
+            XCTAssertEqual(SystemSnapshots.state(mounted: [update], root: "", boot: update, report: marked, minimumBytes: minimum)?.removable, false)
+        }
+        // Without the on-disk metadata it is reported, but not removable.
+        XCTAssertEqual(SystemSnapshots.state(mounted: [update], root: "", boot: update, report: nil, minimumBytes: minimum)?.removable, false)
         // Unknown boot data, or boot data naming another snapshot: nothing is offered.
         XCTAssertNil(SystemSnapshots.state(mounted: [update], root: "", boot: nil, report: r, minimumBytes: minimum))
         XCTAssertNil(SystemSnapshots.state(mounted: [update], root: "", boot: SystemSnapshot.updatePrefix + "0000", report: r, minimumBytes: minimum))
