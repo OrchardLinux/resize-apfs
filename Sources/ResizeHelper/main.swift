@@ -42,6 +42,15 @@ final class HelperServer: @unchecked Sendable {
         lockFD = open(stateDirectory.appendingPathComponent("helper.lock").path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw ResizeError("Another helper owns the operation journal.") }
         engine = try DeviceEngine(source: source, directory: stateDirectory, executable: executable)
+        if sessionApp {
+            // Without checkra1n the app would not open: it leaves the Home Screen
+            // before the restart, and the next session puts it back.
+            let app = (expectedUIPath as NSString).deletingLastPathComponent
+            engine.beforeRestart = {
+                do { try AppRegistration.unregister(app) }
+                catch { fputs("Resize APFS helper: \(error.localizedDescription)\n", stderr) }
+            }
+        }
         try FileManager.default.createDirectory(at: ipcDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var directoryInfo = stat()
         guard lstat(ipcDirectory.path, &directoryInfo) == 0,
@@ -128,6 +137,9 @@ final class HelperServer: @unchecked Sendable {
                         case "acknowledge":
                             guard let data = request.body else { throw ResizeError("Missing acknowledge request.") }
                             body = try encoder.encode(engine.acknowledge(decoder.decode(AcknowledgeRequest.self, from: data)))
+                        case "renameSnapshot":
+                            guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
+                            body = try encoder.encode(engine.renameSnapshot(decoder.decode(SnapshotRequest.self, from: data)))
                         case "removeSnapshot", "takeSnapshot":
                             guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
                             let snapshotRequest = try decoder.decode(SnapshotRequest.self, from: data)

@@ -31,6 +31,33 @@ final class SnapshotMockTests: XCTestCase {
         } catch {}
     }
 
+    /// resize-apfs#28: rename the update snapshot iOS runs from, restart, then remove
+    /// orig-fs as before.
+    func testRenamingTheUpdateSnapshotRestartsIntoARemovableOrigFS() async throws {
+        let engine = try MockEngine(scenario: .updateSnapshot)
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let before = try await engine.snapshot(at: start, allowOutage: false)
+        let system = try XCTUnwrap(before.layout.systemSnapshot)
+        XCTAssertTrue(system.renamable)
+        XCTAssertFalse(system.removable)
+        do {
+            _ = try await engine.removeSnapshot(SnapshotRequest(revision: before.layout.revision, name: system.name))
+            XCTFail("the snapshot iOS runs from must never be removed")
+        } catch {}
+        do {
+            _ = try await engine.renameSnapshot(SnapshotRequest(revision: UUID(), name: system.name), at: start)
+            XCTFail("a stale view must be refused")
+        } catch {}
+        let renamed = try await engine.renameSnapshot(SnapshotRequest(revision: before.layout.revision, name: system.name), at: start)
+        XCTAssertEqual(renamed.layout.systemSnapshot?.restartPending, true)
+        XCTAssertEqual(renamed.layout.systemSnapshot?.name, "orig-fs")
+        XCTAssertFalse(renamed.layout.systemSnapshot?.renamable ?? true)
+        let restarted = try await engine.snapshot(at: start.addingTimeInterval(10), allowOutage: false)
+        XCTAssertEqual(restarted.layout.systemSnapshot, SystemSnapshot(present: true, removable: true, heldBytes: 10_100_000_000))
+        let removed = try await engine.removeSnapshot(SnapshotRequest(revision: restarted.layout.revision, name: "orig-fs"))
+        XCTAssertLessThan(removed.layout.minimumContainerBytes!, before.layout.minimumContainerBytes!)
+    }
+
     func testProtectedSnapshotIsNeverRemoved() async throws {
         let engine = try MockEngine(scenario: .snapshotProtected)
         let before = try await engine.snapshot(allowOutage: false)

@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <sys/mount.h>
 
 // Darwin disk ioctl ABI, also published in XNU's BSD sys/disk.h.
 #define RAF_GET_BLOCK_SIZE _IOR('d', 24, uint32_t)
@@ -279,6 +280,91 @@ static int raf_snapshot_change(const char *mount_path, const char *name, int cre
 }
 int raf_delete_snapshot(const char *mount_path, const char *name) { return raf_snapshot_change(mount_path, name, 0); }
 int raf_create_snapshot(const char *mount_path, const char *name) { return raf_snapshot_change(mount_path, name, 1); }
+
+/* Renames a snapshot of the volume mounted at `mount_path`, as Odysseyra1n's bootstrap
+   renames iOS's update snapshot to orig-fs under checkra1n (snappy -f / -r NAME -t orig-fs,
+   flags 0). Stock iOS refuses this for the snapshot / is mounted from; checkra1n's kernel
+   patcher removes that check. */
+int raf_rename_snapshot(const char *mount_path, const char *from, const char *to) {
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    (void)mount_path; (void)from; (void)to; return ENOTSUP;
+#else
+    if (!mount_path || mount_path[0] != '/') return EINVAL;
+    const char *names[] = {from, to};
+    for (int i = 0; i < 2; ++i)
+        if (!names[i] || !names[i][0] || strlen(names[i]) > 255 || strchr(names[i], '/')) return EINVAL;
+    if (geteuid() != 0) return EPERM;
+    int fd = open(mount_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return errno;
+    int status = fs_snapshot_rename(fd, from, to, 0) == 0 ? 0 : errno;
+    close(fd);
+    return status;
+#endif
+}
+
+/* The snapshot / is mounted from: statfs gives "NAME@/dev/disk0s1s1" for a snapshot
+   mount (as palera1n tells the two apart) and the device alone for the live volume,
+   which leaves `buffer` empty. */
+int raf_root_snapshot(char *buffer, size_t buffer_size) {
+    if (!buffer || buffer_size == 0) return EINVAL;
+    buffer[0] = '\0';
+    struct statfs root;
+    if (statfs("/", &root) != 0) return errno;
+    const char *at = strstr(root.f_mntfromname, "@/dev/");
+    if (!at) return 0;
+    size_t length = (size_t)(at - root.f_mntfromname);
+    if (length == 0 || length >= buffer_size) return ENAMETOOLONG;
+    memcpy(buffer, root.f_mntfromname, length);
+    buffer[length] = '\0';
+    return 0;
+}
+
+/* The boot manifest's hash in uppercase hex: iOS names the snapshot it boots from
+   "com.apple.os.update-" followed by it (as snappy derives it). */
+int raf_boot_manifest_hash(char *buffer, size_t buffer_size) {
+    if (!buffer || buffer_size == 0) return EINVAL;
+    buffer[0] = '\0';
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    return ENOTSUP;
+#else
+    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+    if (!iokit) return ENOSYS;
+    io_registry_entry_t (*from_path)(mach_port_t, const char *) = dlsym(iokit, "IORegistryEntryFromPath");
+    CFTypeRef (*property)(io_registry_entry_t, CFStringRef, CFAllocatorRef, uint32_t) = dlsym(iokit, "IORegistryEntryCreateCFProperty");
+    kern_return_t (*release)(io_object_t) = dlsym(iokit, "IOObjectRelease");
+    if (!from_path || !property || !release) { dlclose(iokit); return ENOSYS; }
+    int result = ENOENT;
+    io_registry_entry_t chosen = from_path(MACH_PORT_NULL, "IODeviceTree:/chosen");
+    if (chosen) {
+        CFTypeRef value = property(chosen, CFSTR("boot-manifest-hash"), kCFAllocatorDefault, 0);
+        if (value && CFGetTypeID(value) == CFDataGetTypeID()) {
+            CFIndex length = CFDataGetLength((CFDataRef)value);
+            const UInt8 *bytes = CFDataGetBytePtr((CFDataRef)value);
+            if (length <= 0) result = ENOENT;
+            else if ((size_t)length * 2 + 1 > buffer_size) result = ENAMETOOLONG;
+            else {
+                for (CFIndex i = 0; i < length; ++i) snprintf(buffer + i * 2, 3, "%02X", bytes[i]);
+                result = 0;
+            }
+        }
+        if (value) CFRelease(value);
+        release(chosen);
+    }
+    dlclose(iokit);
+    return result;
+#endif
+}
+
+/* Restarts the device after writing out what is cached. */
+extern int reboot(int howto);
+int raf_restart(void) {
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    return ENOTSUP; // Never restart a host.
+#else
+    sync();
+    return reboot(0) == 0 ? 0 : errno;
+#endif
+}
 
 pid_t raf_process_pid(const char *name) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};

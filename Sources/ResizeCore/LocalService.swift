@@ -161,6 +161,7 @@ public struct LocalSocketResizeService: ResizeService {
 
     public func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("removeSnapshot", encoding: request, completion: completion) }
     public func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("takeSnapshot", encoding: request, completion: completion) }
+    public func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("renameSnapshot", encoding: request, completion: completion) }
 
     private func call<T: Decodable, B: Encodable>(_ method: String, encoding body: B, completion: @escaping ServiceCompletion<T>) {
         let data: Data

@@ -134,6 +134,7 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
     /// Operation pages share one identity so progress and reconnecting keep their scroll position.
     private var identity: String {
         if model.accessPhase != .ready { return "access" }
+        if model.restarting { return "restarting" }
         if model.showsProgress { return "operation" }
         return model.state.rawValue
     }
@@ -208,7 +209,7 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
         let editing = [model.targetText, model.freeText, model.targetBytes.map(String.init) ?? "-", "\(model.createLinux)", "\(model.eraseFollowing)", model.reviewedPlan?.id.uuidString ?? "-"]
         let page = (["\(model.accessPhase)", model.state.rawValue, model.error ?? "-", "\(model.busy)", "\(model.connectionOK)", model.connectionMessage ?? "-", encoded] + editing).joined(separator: "|")
         let footer = ["\(model.accessPhase)", model.state.rawValue, model.error ?? "-", "\(model.busy)", model.layout?.issue ?? "-", "\(model.unchanged)", "\(model.localPlan != nil)",
-                      model.operation?.status.rawValue ?? "-", model.operation?.currentStep?.rawValue ?? "-",
+                      model.operation?.status.rawValue ?? "-", "\(model.restarting)", model.operation?.currentStep?.rawValue ?? "-",
                       "\(model.operation?.onLastShrinkStep == true)", "\(model.operation?.stopRequested == true)"].joined(separator: "|")
         return (page, footer)
     }
@@ -267,6 +268,12 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
         present(DialogController(title: "Stop resizing?",
                                  message: "The current step finishes first. APFS keeps the size it has then and the partition stays \(Capacity.gb(operation.plan.before.backingBytes)). You can continue or grow APFS back later.",
                                  action: "Stop", cancel: "Keep resizing") { [weak self] in self?.model.stop() }, animated: true)
+    }
+    func confirmRenameSnapshot() {
+        guard model.layout?.systemSnapshot?.renamable == true else { return }
+        present(DialogController(title: "Rename and restart?",
+                                 message: "The snapshot becomes orig-fs, as checkra1n’s Install Cydia does, and the device restarts. Nothing else on it changes.",
+                                 action: "Restart") { [weak self] in self?.model.renameSnapshot() }, animated: true)
     }
     func confirmRemoveSnapshot() {
         guard let name = model.layout?.systemSnapshot?.name else { return }

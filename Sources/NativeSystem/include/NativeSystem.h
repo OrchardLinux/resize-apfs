@@ -24,6 +24,10 @@ int raf_peer_is_executable(int fd, const char *expected_path);
 int raf_list_snapshots(const char *mount_path, char *buffer, size_t buffer_size);
 int raf_delete_snapshot(const char *mount_path, const char *name);
 int raf_create_snapshot(const char *mount_path, const char *name);
+int raf_rename_snapshot(const char *mount_path, const char *from, const char *to);
+int raf_root_snapshot(char *buffer, size_t buffer_size);
+int raf_boot_manifest_hash(char *buffer, size_t buffer_size);
+int raf_restart(void);
 /* 1 when a process whose name starts with `name` (at most 15 characters, as the kernel
    keeps it) runs, 0 when none does, -1 when the process list cannot be read. */
 int raf_process_running(const char *name);

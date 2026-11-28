@@ -30,6 +30,28 @@ final class SystemSnapshotTests: XCTestCase {
         XCTAssertEqual(state, SystemSnapshot(present: false, removable: false))
     }
 
+    /// A stock checkra1n boot (resize-apfs#28): / is mounted from iOS's update
+    /// snapshot, the only one. It is reported with the space it holds, offered for
+    /// renaming, never as removable, and never as missing orig-fs to take again.
+    func testTheSnapshotIOSRunsFromIsOfferedForRenamingOnly() throws {
+        let update = SystemSnapshot.updatePrefix + "3AED434B"
+        let r = report([volume("System", role: 1, oid: 1, live: 4_700_000, snapshots: [snap(update, tidemark: 7_200_000)]),
+                        volume("Data", role: 0x40, oid: 2, live: 4_600_000, snapshots: [])])
+        let state = SystemSnapshots.state(mounted: [update], root: update, report: r, minimumBytes: minimum)
+        XCTAssertEqual(state.name, update)
+        XCTAssertTrue(state.present)
+        XCTAssertFalse(state.removable)
+        XCTAssertEqual(state.mountedAsSystem, true)
+        XCTAssertTrue(state.renamable)
+        XCTAssertGreaterThan(try XCTUnwrap(state.heldBytes), 9_000_000_000)
+        // The live volume (an empty name) is the usual orig-fs case.
+        XCTAssertEqual(SystemSnapshots.state(mounted: [update], root: "", report: r, minimumBytes: minimum), SystemSnapshot(present: false, removable: false))
+        // Only iOS's own update snapshot is renamed, and not twice.
+        XCTAssertFalse(SystemSnapshot(name: "orig-fs", present: true, removable: false, mountedAsSystem: true).renamable)
+        XCTAssertFalse(SystemSnapshot(name: update, present: true, removable: false, mountedAsSystem: true, restartPending: true).renamable)
+        XCTAssertFalse(SystemSnapshot(name: update, present: true, removable: false).renamable)
+    }
+
     func testNeverRemovableWithoutOnDiskConfirmation() {
         let state = SystemSnapshots.state(mounted: ["orig-fs"], report: nil, minimumBytes: minimum)
         XCTAssertTrue(state.present); XCTAssertFalse(state.removable); XCTAssertNil(state.heldBytes)
