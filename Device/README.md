@@ -267,7 +267,8 @@ unpacks) and your public key, the first of `~/.ssh/id_ed25519.pub`, `id_ecdsa.pu
 behind a prefix (`RESIZE-APFS-SSH\n`), so signing with an Apple ID leaves it alone.
 
 The app installs them with the helper: `/var/jb/usr/libexec/resize-apfs-sshd` and
-`resize-apfs-ssh-keygen`, the key as `/var/root/.ssh/authorized_keys`, and the launch daemon
+`resize-apfs-ssh-keygen`, the key as `/var/jb/etc/ssh/resize-apfs_authorized_keys` (root's
+own `~/.ssh/authorized_keys` is left alone), and the launch daemon
 `/var/jb/Library/LaunchDaemons/org.orchardlinux.resize-apfs.ssh.plist`. The server starts
 with the next screen restart, makes its host key on its first start
 (`/var/jb/etc/ssh/ssh_host_ed25519_key`) and runs as root. It takes keys only, no passwords,
@@ -276,5 +277,10 @@ and listens only on `127.0.0.1:22`, so it is reached over USB, not over Wi-Fi:
     iproxy 2222 22
     ssh -p 2222 root@localhost
 
-To turn it off, install the app again without `--ssh`: when it opens, it removes the daemon
-and the programs.
+There is no sftp server, so `scp` and `sftp` do not work. Copy a file through the shell
+instead:
+
+    ssh -p 2222 root@localhost 'cat > PATH' < FILE
+
+To turn it off, install the app again without `--ssh`: when it opens, it removes the daemon,
+the programs and the key file.

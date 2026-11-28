@@ -190,6 +190,16 @@ class EmbedTests(unittest.TestCase):
                        'PermitRootLogin=prohibit-password'):
             self.assertIn(option, app)
 
+    def test_the_key_goes_to_a_file_of_our_own_that_a_default_install_removes(self):
+        app = (ROOT / 'App/StorageAccess.swift').read_text()
+        self.assertNotIn('/var/root/.ssh', app, "root's own authorized_keys is left alone")
+        self.assertIn('static let sshFolder = "/var/jb/etc/ssh"', app)
+        self.assertIn('static let sshKeys = sshFolder + "/resize-apfs_authorized_keys"', app)
+        self.assertIn('"AuthorizedKeysFile=" + Self.sshKeys', app)
+        self.assertIn('write(ssh.keys, to: Self.sshKeys, mode: 0o600)', app)
+        self.assertIn('let installed = [Self.sshDaemon, Self.sshd, Self.sshKeygen, Self.sshKeys]', app)
+        self.assertNotIn('sftp', app)
+
     def test_switching_ssh_on_signs_and_installs_again(self):
         (self.home / '.ssh/id_ed25519.pub').write_text(KEY)
         keys = []

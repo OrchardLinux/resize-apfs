@@ -47,9 +47,11 @@ final class StorageAccess: @unchecked Sendable {
     static let sshd = "/var/jb/usr/libexec/resize-apfs-sshd"
     static let sshKeygen = "/var/jb/usr/libexec/resize-apfs-ssh-keygen"
     static let sshDaemon = "/var/jb/Library/LaunchDaemons/org.orchardlinux.resize-apfs.ssh.plist"
-    /// OpenSSH's own place for host keys in the jailbreak root.
-    static let sshHostKey = "/var/jb/etc/ssh/ssh_host_ed25519_key"
-    static let rootKeys = "/var/root/.ssh/authorized_keys"
+    /// OpenSSH's own folder in the jailbreak root, for the host key and the developer's key.
+    static let sshFolder = "/var/jb/etc/ssh"
+    static let sshHostKey = sshFolder + "/ssh_host_ed25519_key"
+    /// A file of our own, so root's authorized_keys stays as the user keeps it.
+    static let sshKeys = sshFolder + "/resize-apfs_authorized_keys"
 
     private let bridge: AccessBridge
     private let queue = DispatchQueue(label: "resize.access", qos: .userInitiated)
@@ -235,7 +237,7 @@ final class StorageAccess: @unchecked Sendable {
     private func sshPlist() -> Data? {
         let key = Self.sshHostKey
         let serve = [Self.sshd, "-D", "-f", "/dev/null", "-o", "ListenAddress=127.0.0.1:22", "-o", "HostKey=" + key,
-                     "-o", "AuthorizedKeysFile=" + Self.rootKeys, "-o", "PermitRootLogin=prohibit-password",
+                     "-o", "AuthorizedKeysFile=" + Self.sshKeys, "-o", "PermitRootLogin=prohibit-password",
                      "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "UsePAM=no"]
         let script = "[ -s \(key) ] || { rm -f \(key) \(key).pub; \(Self.sshKeygen) -q -t ed25519 -N '' -C '' -f \(key) </dev/null; }; "
             + "exec " + serve.joined(separator: " ")
@@ -253,22 +255,22 @@ final class StorageAccess: @unchecked Sendable {
     private func updateSSH(_ bundled: (sshd: Data, keygen: Data, keys: Data)?) -> String {
         let files = FileManager.default
         guard let ssh = bundled, let plist = sshPlist() else {
-            let present = files.fileExists(atPath: Self.sshDaemon) || files.fileExists(atPath: Self.sshd)
-            for path in [Self.sshDaemon, Self.sshd, Self.sshKeygen] { try? files.removeItem(atPath: path) }
+            let installed = [Self.sshDaemon, Self.sshd, Self.sshKeygen, Self.sshKeys]
+            let present = installed.contains { files.fileExists(atPath: $0) }
+            for path in installed { try? files.removeItem(atPath: path) }
             return present ? "SSH server removed" : "no SSH server"
         }
         if files.contents(atPath: Self.sshd) == ssh.sshd && files.contents(atPath: Self.sshKeygen) == ssh.keygen
-            && files.contents(atPath: Self.rootKeys) == ssh.keys && files.contents(atPath: Self.sshDaemon) == plist {
+            && files.contents(atPath: Self.sshKeys) == ssh.keys && files.contents(atPath: Self.sshDaemon) == plist {
             return "SSH server is in place"
         }
-        let rootSSH = (Self.rootKeys as NSString).deletingLastPathComponent
-        for folder in [(Self.sshd as NSString).deletingLastPathComponent, (Self.sshHostKey as NSString).deletingLastPathComponent,
-                       (Self.sshDaemon as NSString).deletingLastPathComponent, rootSSH] {
+        for folder in [(Self.sshd as NSString).deletingLastPathComponent, Self.sshFolder,
+                       (Self.sshDaemon as NSString).deletingLastPathComponent] {
             try? files.createDirectory(atPath: folder, withIntermediateDirectories: true)
         }
-        let done = chown(rootSSH, 0, 0) == 0 && chmod(rootSSH, 0o700) == 0
+        let done = chown(Self.sshFolder, 0, 0) == 0 && chmod(Self.sshFolder, 0o755) == 0
             && write(ssh.sshd, to: Self.sshd, mode: 0o755) && write(ssh.keygen, to: Self.sshKeygen, mode: 0o755)
-            && write(ssh.keys, to: Self.rootKeys, mode: 0o600) && write(plist, to: Self.sshDaemon, mode: 0o644)
+            && write(ssh.keys, to: Self.sshKeys, mode: 0o600) && write(plist, to: Self.sshDaemon, mode: 0o644)
         return done ? "SSH server installed (127.0.0.1:22, key only)" : "could not install the SSH server: \(String(cString: strerror(errno)))"
     }
 
