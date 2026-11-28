@@ -223,9 +223,11 @@ public final class DeviceEngine: @unchecked Sendable {
     /// Renames iOS's update snapshot, which a stock checkra1n boot mounts as /, to
     /// orig-fs, as checkra1n's Install Cydia does, then restarts the device: without
     /// a snapshot of that name iOS boots the live system volume, and orig-fs can then
-    /// be removed. Only the snapshot / is mounted from, and only when the boot data
-    /// names that same snapshot. If anything does not hold, nothing is renamed and the
-    /// device does not restart.
+    /// be removed. Only the snapshot iOS runs from (`SystemSnapshots.running`), and
+    /// only when the boot data names that same snapshot. A live system volume mounted
+    /// read-only (checkra1n 0.12.4) is remounted writable first, and nothing else is
+    /// written to it. If anything does not hold, nothing is renamed and the device
+    /// does not restart.
     public func renameSnapshot(_ request: SnapshotRequest) throws -> ServiceSnapshot {
         try sync {
             try ensureIdle()
@@ -249,6 +251,12 @@ public final class DeviceEngine: @unchecked Sendable {
             throw ResizeError("The system volume's snapshots could not be listed. Nothing was renamed.")
         }
         guard !before.contains(target) else { throw ResizeError("A snapshot \(target) already exists. Nothing was renamed.") }
+        // checkra1n 0.12.4 mounts the live system volume read-only over its ramdisk; the
+        // rename needs it writable, as Odysseyra1n's bootstrap remounts it first.
+        let writable = raf_make_root_writable()
+        guard writable == 0 else {
+            throw ResizeError("The system volume could not be made writable: \(String(cString: strerror(writable))). Nothing was renamed, and the device does not restart.")
+        }
         let status = raf_rename_snapshot(SystemSnapshots.mount, system.name, target)
         guard status == 0 else {
             throw ResizeError("Renaming the snapshot failed: \(String(cString: strerror(status))). Nothing was changed, and the device does not restart.")
