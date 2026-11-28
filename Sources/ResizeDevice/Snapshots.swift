@@ -50,10 +50,21 @@ public enum SystemSnapshots {
     /// `allocatedBytes` what the container uses in all. `root`: the snapshot / is
     /// mounted from. iOS runs from it, so it is reported instead of orig-fs, and
     /// never as removable. `boot`: the snapshot the boot data names (`bootSnapshot`).
+    /// Where statfs names no snapshot (checkra1n 0.12.4: the live volume is mounted),
+    /// that update snapshot is reported instead, and removable now on the same terms
+    /// as orig-fs: iOS then boots the live volume, as after a rename to orig-fs.
     /// nil when there is nothing to manage: an update snapshot is listed, but which
     /// one iOS runs from is unknown, and taking orig-fs beside it frees nothing.
     public static func state(mounted: [String], root: String? = nil, boot: String? = nil, report: APFSSnapshotReport?,
                              minimumBytes: Int64?, allocatedBytes: Int64? = nil) -> SystemSnapshot? {
+        if let update = running(mounted: mounted, root: root, boot: boot), root?.isEmpty != false {
+            guard let report, let (volume, snapshot) = located(update, in: report) else {
+                return SystemSnapshot(name: update, present: true, removable: false)
+            }
+            return SystemSnapshot(name: update, present: true, removable: !snapshot.isRootTo && !snapshot.isRevertTo,
+                                  heldBytes: heldBytes(by: snapshot, in: volume, report: report, minimumBytes: minimumBytes,
+                                                       allocatedBytes: allocatedBytes))
+        }
         if let root = running(mounted: mounted, root: root, boot: boot) {
             let held = report.flatMap { report in
                 located(root, in: report).flatMap { heldBytes(by: $0.1, in: $0.0, report: report, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes) }

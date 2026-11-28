@@ -74,6 +74,8 @@ public struct SystemSnapshot: Codable, Equatable, Sendable {
     /// What the app offers to rename and restart: iOS's update snapshot that iOS runs from.
     public var renamable: Bool { present && mountedAsSystem == true && restartPending != true && name.hasPrefix(Self.updatePrefix) }
     public static let updatePrefix = "com.apple.os.update-"
+    /// iOS's update snapshot, which the app calls the system snapshot.
+    public var isUpdate: Bool { name.hasPrefix(Self.updatePrefix) }
     /// The name checkra1n gives it, and what the app then offers to remove.
     public static let originalName = "orig-fs"
 }
@@ -200,7 +202,7 @@ public struct StorageLayout: Codable, Equatable, Sendable {
         let last: Int64 = 7_812_494
         let apfsID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
         let reduced = [.freeSpace, .linuxBlocked].contains(scenario)
-        let snapshotted = [.snapshot, .snapshotProtected, .updateSnapshot].contains(scenario)
+        let snapshotted = [.snapshot, .snapshotProtected, .updateSnapshot, .updateSnapshotUnused].contains(scenario)
         let container: Int64 = (reduced || scenario == .mismatch) ? 24_000_000_000 : (last - start + 1) * sector
         let partitionEnd = reduced ? start + container / sector - 1 : last
         var partitions = [
@@ -224,8 +226,10 @@ public struct StorageLayout: Codable, Equatable, Sendable {
                              issue: scenario == .invalidLayout ? "The simulated primary and backup GPT disagree." : nil,
                              systemSnapshot: snapshotted ? SystemSnapshot(present: true, removable: scenario == .snapshot,
                                                                           heldBytes: scenario == .snapshotProtected ? nil : 10_100_000_000) : nil)
-        if scenario == .updateSnapshot {
-            layout.systemSnapshot = SystemSnapshot(name: mockUpdateSnapshot, present: true, removable: false, heldBytes: 10_100_000_000, mountedAsSystem: true)
+        if scenario == .updateSnapshot || scenario == .updateSnapshotUnused {
+            layout.systemSnapshot = scenario == .updateSnapshot
+                ? SystemSnapshot(name: mockUpdateSnapshot, present: true, removable: false, heldBytes: 10_100_000_000, mountedAsSystem: true)
+                : SystemSnapshot(name: mockUpdateSnapshot, present: true, removable: true, heldBytes: 10_100_000_000)
             layout.snapshotVolumes = [SnapshotVolume(volume: "System", role: "System", snapshots: [
                 SnapshotVolume.Entry(name: mockUpdateSnapshot, bootsFrom: false, revertsTo: false, heldBytes: 10_100_000_000)]),
                 SnapshotVolume(volume: "Data", role: "None", snapshots: [])]

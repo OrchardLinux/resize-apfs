@@ -299,6 +299,12 @@ public final class DeviceEngine: @unchecked Sendable {
         guard let system = fresh.layout.systemSnapshot, system.name == request.name else {
             throw ResizeError("The snapshot \(request.name) could not be checked. It was not changed.")
         }
+        // checkra1n 0.12.4 mounts the live system volume read-only; removing or taking
+        // a snapshot needs it writable, as for the rename.
+        let writable = raf_make_root_writable()
+        guard writable == 0 else {
+            throw ResizeError("The system volume could not be made writable: \(String(cString: strerror(writable))). The snapshot was not changed.")
+        }
         let status: Int32
         if remove {
             guard system.present else { throw ResizeError("There is no snapshot \(system.name) to remove.") }
