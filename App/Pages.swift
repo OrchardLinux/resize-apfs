@@ -322,7 +322,7 @@ struct Pages {
 
     /// A full-width row in a card that runs an action, like "Technical details".
     private func cardAction(_ title: String, color: UIColor, identifier: String, action: @escaping () -> Void) -> UIView {
-        let row = stack(.horizontal, 8, [label(title, Theme.font(m.row + 1), model.busy ? Theme.faint : color), spacer(),
+        let row = stack(.horizontal, 8, [keepingOneLine(label(title, Theme.font(m.row + 1), model.busy ? Theme.faint : color)), spacer(),
                                          Icon.chevronRight.view(15, color: model.busy ? Theme.faint : color)], align: .center)
         let button = RowButton(content: row, action: action)
         button.accessibilityIdentifier = identifier
