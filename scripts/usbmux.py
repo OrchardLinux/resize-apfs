@@ -27,6 +27,10 @@ class MultipleDevices(UsbmuxError):
     """Several iOS devices are connected: waiting longer cannot fix it."""
 
 
+class Refused(UsbmuxError):
+    """The device runs iOS but nothing listens on the port."""
+
+
 def _receive(sock, size):
     data = b''
     while len(data) < size:
@@ -86,7 +90,7 @@ def connect(port, udid=None):
                            'PortNumber': socket.htons(port)})
     if reply.get('Number') != 0:
         sock.close()
-        raise UsbmuxError(f'The device refused a connection to port {port} (usbmuxd result {reply.get("Number")}).')
+        raise Refused(f'The device refused a connection to port {port} (usbmuxd result {reply.get("Number")}).')
     return sock
 
 
