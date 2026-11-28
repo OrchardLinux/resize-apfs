@@ -1,6 +1,7 @@
 import XCTest
 @testable import ResizeCore
 @testable import ResizeDevice
+import NativeSystem
 
 final class SystemSnapshotTests: XCTestCase {
     private typealias Volume = APFSSnapshotReport.VolumeDetail
@@ -78,6 +79,26 @@ final class SystemSnapshotTests: XCTestCase {
         XCTAssertFalse(SystemSnapshot(name: "orig-fs", present: true, removable: false, mountedAsSystem: true).renamable)
         XCTAssertFalse(SystemSnapshot(name: update, present: true, removable: false, mountedAsSystem: true, restartPending: true).renamable)
         XCTAssertFalse(SystemSnapshot(name: update, present: true, removable: false).renamable)
+    }
+
+    private func writePlan(_ fstype: String, _ from: String, readOnly: Bool) -> (Int32, String) {
+        var device = [CChar](repeating: 0, count: 64)
+        let plan = raf_root_write_plan(fstype, from, readOnly ? UInt32(MNT_RDONLY) : 0, &device, device.count)
+        return (plan, String(cString: device))
+    }
+
+    /// nyg's J71 (checkra1n 0.12.4, resize-apfs#28): rootdev=md0, and the live system
+    /// volume union-mounted read-only over it. The rename then remounts that device
+    /// writable first, as Odysseyra1n's bootstrap does; a snapshot mount is never
+    /// remounted, and nothing else either.
+    func testOnlyTheReadOnlyLiveSystemVolumeIsRemounted() {
+        XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1", readOnly: true).0, 1)
+        XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1", readOnly: true).1, "/dev/disk0s1s1")
+        XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1", readOnly: false).0, 0)
+        XCTAssertEqual(writePlan("apfs", "com.apple.os.update-3AED434B@/dev/disk0s1s1", readOnly: true).0, EPERM)
+        XCTAssertEqual(writePlan("hfs", "/dev/md0", readOnly: true).0, EINVAL)
+        XCTAssertEqual(writePlan("apfs", "/dev/disk2s1", readOnly: true).0, EINVAL)
+        XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1;x", readOnly: true).0, EINVAL)
     }
 
     func testNeverRemovableWithoutOnDiskConfirmation() throws {

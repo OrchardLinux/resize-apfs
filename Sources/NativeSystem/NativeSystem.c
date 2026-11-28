@@ -302,6 +302,55 @@ int raf_rename_snapshot(const char *mount_path, const char *from, const char *to
 #endif
 }
 
+/* What making / writable takes, from its statfs: 0 nothing (already writable),
+   1 a remount of the live system volume (`device` gets its "/dev/disk0s1sN"), or an
+   error: EPERM for a snapshot mount (always read-only; checkra1n's kernel patch lets
+   it be renamed as it is), EINVAL for anything but APFS on disk0. */
+int raf_root_write_plan(const char *fstype, const char *from, uint32_t flags, char *device, size_t device_size) {
+    if (!fstype || !from || !device || device_size == 0) return EINVAL;
+    device[0] = '\0';
+    if (strcmp(fstype, "apfs") != 0) return EINVAL;
+    if (strchr(from, '@')) return EPERM;
+    if (strncmp(from, "/dev/disk0s", 11) != 0 || strlen(from) >= device_size) return EINVAL;
+    for (const char *p = from + 11; *p; ++p) if (!isdigit((unsigned char)*p) && *p != 's') return EINVAL;
+    if (!(flags & MNT_RDONLY)) return 0;
+    strcpy(device, from);
+    return 1;
+}
+
+/* Makes the live system volume at / writable before a snapshot rename, as Odysseyra1n's
+   bootstrap does under checkra1n 0.12.x, which union-mounts it read-only over its
+   ramdisk (rootdev=md0): `mount -o rw,union,update /dev/disk0s1s1`. Nothing is written
+   to the volume. 0 once statfs shows / writable on the same device; otherwise an
+   error, and / stays as it was. */
+int raf_make_root_writable(void) {
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    return ENOTSUP; // Never remount a host's system volume.
+#else
+    struct statfs root;
+    if (statfs("/", &root) != 0) return errno;
+    char device[64];
+    int plan = raf_root_write_plan(root.f_fstypename, root.f_mntfromname, root.f_flags, device, sizeof(device));
+    if (plan <= 0) return plan == 0 ? 0 : plan;
+    char *const argv[] = {"mount", "-o", "rw,union,update", device, NULL};
+    char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL};
+    pid_t pid = 0;
+    int status = posix_spawn(&pid, "/sbin/mount", NULL, NULL, argv, env);
+    if (status) return status;
+    int exit_status = -1;
+    for (int waited = 0; waited < 300; ++waited) { // 30 s
+        int polled = raf_poll_worker(pid, &exit_status);
+        if (polled != 0) break;
+        usleep(100000);
+    }
+    if (exit_status < 0) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); return ETIMEDOUT; }
+    if (exit_status != 0) return EIO;
+    if (statfs("/", &root) != 0) return errno;
+    if (strcmp(root.f_mntfromname, device) != 0 || (root.f_flags & MNT_RDONLY)) return EROFS;
+    return 0;
+#endif
+}
+
 /* The snapshot / is mounted from: statfs gives "NAME@/dev/disk0s1s1" for a snapshot
    mount (as palera1n tells the two apart) and the device alone for the live volume,
    which leaves `buffer` empty. */
