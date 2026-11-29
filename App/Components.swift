@@ -150,7 +150,9 @@ final class ChangeRow: UIStackView {
         axis = .horizontal; spacing = 12; alignment = .center
         let lead = stack(.horizontal, 8, [], align: .center)
         if let color { lead.addArrangedSubview(swatch(color)) }
-        lead.addArrangedSubview(label(title, Theme.font(metrics.row), Theme.muted))
+        // iOS 12 otherwise squeezed "APFS" and "Unallocated" in Review changes to one
+        // letter per line (resize-apfs#28, as #29 for the disk legend).
+        lead.addArrangedSubview(keepingOneLine(label(title, Theme.font(metrics.row), Theme.muted)))
         let values = stack(.horizontal, 6, [label(before, Theme.digits(metrics.row), Theme.muted, lines: 1),
                                             Icon.arrowRight.view(12, color: Theme.faint),
                                             label(after, Theme.digits(metrics.row, .semibold), Theme.ink, lines: 1)], align: .center)
