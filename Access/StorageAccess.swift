@@ -229,11 +229,14 @@ final class StorageAccess: @unchecked Sendable {
     }
 
     /// The launch daemon: the helper serving this app, started with every screen restart
-    /// that follows obtaining access. It opens the app once the device is unlocked.
+    /// that follows obtaining access. It opens the app once the device is unlocked, where
+    /// this app asked for the restart: the note of its attempt says so (--attempt-file).
+    /// Another app's restart, with both installed, opens only that app.
     private func daemonPlist(identifier: String, process: String) -> Data? {
         let plist: [String: Any] = [
             "Label": configuration.label,
-            "ProgramArguments": [configuration.helper] + configuration.arguments + ["--ipc-dir", configuration.ipc, "--embedded", identifier, process],
+            "ProgramArguments": [configuration.helper] + configuration.arguments + ["--ipc-dir", configuration.ipc, "--embedded", identifier, process,
+                                                                                               "--attempt-file", attemptFile.path],
             "RunAtLoad": true, "KeepAlive": true, "ThrottleInterval": 30,
             "UserName": "root", "GroupName": "wheel",
             "ProcessType": "Interactive", "AbandonProcessGroup": true,

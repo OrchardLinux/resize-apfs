@@ -16,6 +16,8 @@ final class HelperServer: @unchecked Sendable {
     let sessionApp: Bool
     /// The app without DFU: (bundle identifier, process name). It connects as root.
     let embeddedApp: (identifier: String, process: String)?
+    /// The app inside Dopamine is opened after a screen restart it asked for itself.
+    var openAfterRestart = true
     let clients = DispatchSemaphore(value: 8)
     /// Set by the first request with valid credentials.
     private let served = NSLock()
@@ -69,7 +71,9 @@ final class HelperServer: @unchecked Sendable {
     }
 
     func run() {
-        if let embeddedApp {
+        if let embeddedApp, !openAfterRestart {
+            print("App opener: this screen restart was not this app's; the app stays closed")
+        } else if let embeddedApp {
             let opener = AppOpener(identifier: embeddedApp.identifier, processName: embeddedApp.process)
             opener.opened = { [self] in hasServed }
             opener.start()
@@ -222,6 +226,11 @@ do {
                                   executable: URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path,
                                   uiPath: try uiPath.map(SessionTrust.validatedUIPath),
                                   embeddedApp: embeddedApp)
+    // --attempt-file FILE: the app's note of an attempt to get access, there while one
+    // runs. Without the option (a daemon from before it) the app is opened as before.
+    if let note = argument("--attempt-file") {
+        server.openAfterRestart = FileManager.default.fileExists(atPath: note)
+    }
     print("Resize APFS helper: local IPC only; writes \(source.writesEnabled ? "enabled, subject to app authorization" : "disabled")")
     server.run()
 } catch {
