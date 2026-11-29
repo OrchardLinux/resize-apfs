@@ -302,17 +302,19 @@ int raf_rename_snapshot(const char *mount_path, const char *from, const char *to
 #endif
 }
 
-/* What making / writable takes, from its statfs: 0 nothing (already writable),
-   1 a remount of the live system volume (`device` gets its "/dev/disk0s1sN"), or an
-   error: EPERM for a snapshot mount (always read-only; checkra1n's kernel patch lets
-   it be renamed as it is), EINVAL for anything but APFS on disk0. */
+/* What making / writable takes, from its statfs: 0 nothing (already writable, or a
+   snapshot mount, which is always read-only and whose snapshots are changed as it is:
+   checkra1n's kernel patch allows that, and palera1n boots worked so before), 1 a
+   remount of the live system volume (`device` gets its "/dev/disk0s1sN"), or a
+   negative errno: -EINVAL for anything but APFS on disk0. Negative, so no error can
+   read as 1 (EPERM is 1). */
 int raf_root_write_plan(const char *fstype, const char *from, uint32_t flags, char *device, size_t device_size) {
-    if (!fstype || !from || !device || device_size == 0) return EINVAL;
+    if (!fstype || !from || !device || device_size == 0) return -EINVAL;
     device[0] = '\0';
-    if (strcmp(fstype, "apfs") != 0) return EINVAL;
-    if (strchr(from, '@')) return EPERM;
-    if (strncmp(from, "/dev/disk0s", 11) != 0 || strlen(from) >= device_size) return EINVAL;
-    for (const char *p = from + 11; *p; ++p) if (!isdigit((unsigned char)*p) && *p != 's') return EINVAL;
+    if (strcmp(fstype, "apfs") != 0) return -EINVAL;
+    if (strchr(from, '@')) return 0;
+    if (strncmp(from, "/dev/disk0s", 11) != 0 || strlen(from) >= device_size) return -EINVAL;
+    for (const char *p = from + 11; *p; ++p) if (!isdigit((unsigned char)*p) && *p != 's') return -EINVAL;
     if (!(flags & MNT_RDONLY)) return 0;
     strcpy(device, from);
     return 1;
@@ -331,7 +333,8 @@ int raf_make_root_writable(void) {
     if (statfs("/", &root) != 0) return errno;
     char device[64];
     int plan = raf_root_write_plan(root.f_fstypename, root.f_mntfromname, root.f_flags, device, sizeof(device));
-    if (plan <= 0) return plan == 0 ? 0 : plan;
+    if (plan != 1) return -plan;
+    if (!device[0]) return EINVAL;
     char *const argv[] = {"mount", "-o", "rw,union,update", device, NULL};
     char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL};
     pid_t pid = 0;

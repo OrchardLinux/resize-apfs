@@ -104,10 +104,14 @@ final class SystemSnapshotTests: XCTestCase {
         XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1", readOnly: true).0, 1)
         XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1", readOnly: true).1, "/dev/disk0s1s1")
         XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1", readOnly: false).0, 0)
-        XCTAssertEqual(writePlan("apfs", "com.apple.os.update-3AED434B@/dev/disk0s1s1", readOnly: true).0, EPERM)
-        XCTAssertEqual(writePlan("hfs", "/dev/md0", readOnly: true).0, EINVAL)
-        XCTAssertEqual(writePlan("apfs", "/dev/disk2s1", readOnly: true).0, EINVAL)
-        XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1;x", readOnly: true).0, EINVAL)
+        // A snapshot mount: nothing to remount, and never a remount of "" (EPERM is 1,
+        // which once read as "remount", resize-apfs#28).
+        XCTAssertEqual(writePlan("apfs", "com.apple.os.update-3AED434B@/dev/disk0s1s1", readOnly: true).0, 0)
+        XCTAssertEqual(writePlan("apfs", "orig-fs@/dev/disk0s1s1", readOnly: true).0, 0)
+        XCTAssertEqual(writePlan("apfs", "orig-fs@/dev/disk0s1s1", readOnly: true).1, "")
+        XCTAssertEqual(writePlan("hfs", "/dev/md0", readOnly: true).0, -EINVAL)
+        XCTAssertEqual(writePlan("apfs", "/dev/disk2s1", readOnly: true).0, -EINVAL)
+        XCTAssertEqual(writePlan("apfs", "/dev/disk0s1s1;x", readOnly: true).0, -EINVAL)
     }
 
     func testNeverRemovableWithoutOnDiskConfirmation() throws {

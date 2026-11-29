@@ -214,6 +214,9 @@ final class ResizeAPFSUITests: XCTestCase {
         let offer = XCTAttachment(screenshot: app.screenshot())
         offer.name = "Unused update snapshot offer"; offer.lifetime = .keepAlways; add(offer)
         XCTAssertTrue(app.descendants(matching: .any)["Held by system snapshot"].waitForExistence(timeout: 5))
+        // iOS's use is what the container has allocated; the snapshot's share is held free space.
+        let used = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Used by '")).firstMatch
+        XCTAssertEqual(used.value as? String, "18.4 GB")
         app.buttons["removeSnapshot"].tap()
         XCTAssertTrue(app.staticTexts["Remove system snapshot?"].waitForExistence(timeout: 3))
         let dialog = XCTAttachment(screenshot: app.screenshot())

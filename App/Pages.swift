@@ -285,15 +285,19 @@ struct Pages {
             ? stack(.horizontal, 32, [capacity("APFS container", layout.containerBytes), capacity("Backing partition", layout.backingBytes), spacer()], align: .top)
             : capacity("Capacity", layout.containerBytes)
         let system = layout.systemSnapshot
-        let held = system.flatMap { $0.present ? $0.heldBytes : nil }.map { min(max(0, $0), layout.allocatedBytes) } ?? 0
-        let used = max(0, layout.allocatedBytes - held)
+        // What a snapshot holds is how far it keeps APFS from shrinking: free space a
+        // shrink can't reclaim, not part of what iOS uses. Its blocks are mostly shared
+        // with the live system, so subtracting it from the use showed "Used by iOS 0 GB"
+        // on nyg's J71 (resize-apfs#28).
+        let used = layout.allocatedBytes
+        let held = system.flatMap { $0.present ? $0.heldBytes : nil }.map { min(max(0, $0), layout.freeInsideBytes) } ?? 0
         let usage = UsageBar(total: layout.containerBytes, parts: [(used, Theme.blue), (held, Theme.snapshot)])
         var legend: [UIView] = [LegendRow(m, swatch: Theme.blue, title: "Used by \(osName)", value: Capacity.gb(used))]
         if let system, system.present, system.removable || system.renamable {
             legend.append(LegendRow(m, swatch: held > 0 ? Theme.snapshot : nil, title: system.isUpdate ? "Held by system snapshot" : "Held by snapshot \(system.name)",
                                     value: system.heldBytes == nil ? "Present" : Capacity.gb(held), indent: held == 0))
         }
-        legend.append(LegendRow(m, swatch: Theme.track, title: "Free", value: Capacity.gb(layout.freeInsideBytes)))
+        legend.append(LegendRow(m, swatch: Theme.track, title: "Free", value: Capacity.gb(max(0, layout.freeInsideBytes - held))))
         legend.append(LegendRow(m, swatch: nil, title: "Adjacent unallocated space", value: Capacity.gb(layout.adjacentFreeBytes), indent: true,
                                 valueIdentifier: "Adjacent unallocated spaceValue"))
         let rule = UIView(); rule.backgroundColor = Theme.separator
