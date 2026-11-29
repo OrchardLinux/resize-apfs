@@ -21,6 +21,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <sys/mount.h>
 
 // Darwin disk ioctl ABI, also published in XNU's BSD sys/disk.h.
 #define RAF_GET_BLOCK_SIZE _IOR('d', 24, uint32_t)
@@ -279,6 +280,143 @@ static int raf_snapshot_change(const char *mount_path, const char *name, int cre
 }
 int raf_delete_snapshot(const char *mount_path, const char *name) { return raf_snapshot_change(mount_path, name, 0); }
 int raf_create_snapshot(const char *mount_path, const char *name) { return raf_snapshot_change(mount_path, name, 1); }
+
+/* Renames a snapshot of the volume mounted at `mount_path`, as Odysseyra1n's bootstrap
+   renames iOS's update snapshot to orig-fs under checkra1n (snappy -f / -r NAME -t orig-fs,
+   flags 0). Stock iOS refuses this for the snapshot / is mounted from; checkra1n's kernel
+   patcher removes that check. */
+int raf_rename_snapshot(const char *mount_path, const char *from, const char *to) {
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    (void)mount_path; (void)from; (void)to; return ENOTSUP;
+#else
+    if (!mount_path || mount_path[0] != '/') return EINVAL;
+    const char *names[] = {from, to};
+    for (int i = 0; i < 2; ++i)
+        if (!names[i] || !names[i][0] || strlen(names[i]) > 255 || strchr(names[i], '/')) return EINVAL;
+    if (geteuid() != 0) return EPERM;
+    int fd = open(mount_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return errno;
+    int status = fs_snapshot_rename(fd, from, to, 0) == 0 ? 0 : errno;
+    close(fd);
+    return status;
+#endif
+}
+
+/* What making / writable takes, from its statfs: 0 nothing (already writable, or a
+   snapshot mount, which is always read-only and whose snapshots are changed as it is:
+   checkra1n's kernel patch allows that, and palera1n boots worked so before), 1 a
+   remount of the live system volume (`device` gets its "/dev/disk0s1sN"), or a
+   negative errno: -EINVAL for anything but APFS on disk0. Negative, so no error can
+   read as 1 (EPERM is 1). */
+int raf_root_write_plan(const char *fstype, const char *from, uint32_t flags, char *device, size_t device_size) {
+    if (!fstype || !from || !device || device_size == 0) return -EINVAL;
+    device[0] = '\0';
+    if (strcmp(fstype, "apfs") != 0) return -EINVAL;
+    if (strchr(from, '@')) return 0;
+    if (strncmp(from, "/dev/disk0s", 11) != 0 || strlen(from) >= device_size) return -EINVAL;
+    for (const char *p = from + 11; *p; ++p) if (!isdigit((unsigned char)*p) && *p != 's') return -EINVAL;
+    if (!(flags & MNT_RDONLY)) return 0;
+    strcpy(device, from);
+    return 1;
+}
+
+/* Makes the live system volume at / writable before a snapshot rename, as Odysseyra1n's
+   bootstrap does under checkra1n 0.12.x, which union-mounts it read-only over its
+   ramdisk (rootdev=md0): `mount -o rw,union,update /dev/disk0s1s1`. Nothing is written
+   to the volume. 0 once statfs shows / writable on the same device; otherwise an
+   error, and / stays as it was. */
+int raf_make_root_writable(void) {
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    return ENOTSUP; // Never remount a host's system volume.
+#else
+    struct statfs root;
+    if (statfs("/", &root) != 0) return errno;
+    char device[64];
+    int plan = raf_root_write_plan(root.f_fstypename, root.f_mntfromname, root.f_flags, device, sizeof(device));
+    if (plan != 1) return -plan;
+    if (!device[0]) return EINVAL;
+    char *const argv[] = {"mount", "-o", "rw,union,update", device, NULL};
+    char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL};
+    pid_t pid = 0;
+    int status = posix_spawn(&pid, "/sbin/mount", NULL, NULL, argv, env);
+    if (status) return status;
+    int exit_status = -1;
+    for (int waited = 0; waited < 300; ++waited) { // 30 s
+        int polled = raf_poll_worker(pid, &exit_status);
+        if (polled != 0) break;
+        usleep(100000);
+    }
+    if (exit_status < 0) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); return ETIMEDOUT; }
+    if (exit_status != 0) return EIO;
+    if (statfs("/", &root) != 0) return errno;
+    if (strcmp(root.f_mntfromname, device) != 0 || (root.f_flags & MNT_RDONLY)) return EROFS;
+    return 0;
+#endif
+}
+
+/* The snapshot / is mounted from: statfs gives "NAME@/dev/disk0s1s1" for a snapshot
+   mount (as palera1n tells the two apart) and the device alone for the live volume,
+   which leaves `buffer` empty. */
+int raf_root_snapshot(char *buffer, size_t buffer_size) {
+    if (!buffer || buffer_size == 0) return EINVAL;
+    buffer[0] = '\0';
+    struct statfs root;
+    if (statfs("/", &root) != 0) return errno;
+    const char *at = strstr(root.f_mntfromname, "@/dev/");
+    if (!at) return 0;
+    size_t length = (size_t)(at - root.f_mntfromname);
+    if (length == 0 || length >= buffer_size) return ENAMETOOLONG;
+    memcpy(buffer, root.f_mntfromname, length);
+    buffer[length] = '\0';
+    return 0;
+}
+
+/* The boot manifest's hash in uppercase hex: iOS names the snapshot it boots from
+   "com.apple.os.update-" followed by it (as snappy derives it). */
+int raf_boot_manifest_hash(char *buffer, size_t buffer_size) {
+    if (!buffer || buffer_size == 0) return EINVAL;
+    buffer[0] = '\0';
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    return ENOTSUP;
+#else
+    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+    if (!iokit) return ENOSYS;
+    io_registry_entry_t (*from_path)(mach_port_t, const char *) = dlsym(iokit, "IORegistryEntryFromPath");
+    CFTypeRef (*property)(io_registry_entry_t, CFStringRef, CFAllocatorRef, uint32_t) = dlsym(iokit, "IORegistryEntryCreateCFProperty");
+    kern_return_t (*release)(io_object_t) = dlsym(iokit, "IOObjectRelease");
+    if (!from_path || !property || !release) { dlclose(iokit); return ENOSYS; }
+    int result = ENOENT;
+    io_registry_entry_t chosen = from_path(MACH_PORT_NULL, "IODeviceTree:/chosen");
+    if (chosen) {
+        CFTypeRef value = property(chosen, CFSTR("boot-manifest-hash"), kCFAllocatorDefault, 0);
+        if (value && CFGetTypeID(value) == CFDataGetTypeID()) {
+            CFIndex length = CFDataGetLength((CFDataRef)value);
+            const UInt8 *bytes = CFDataGetBytePtr((CFDataRef)value);
+            if (length <= 0) result = ENOENT;
+            else if ((size_t)length * 2 + 1 > buffer_size) result = ENAMETOOLONG;
+            else {
+                for (CFIndex i = 0; i < length; ++i) snprintf(buffer + i * 2, 3, "%02X", bytes[i]);
+                result = 0;
+            }
+        }
+        if (value) CFRelease(value);
+        release(chosen);
+    }
+    dlclose(iokit);
+    return result;
+#endif
+}
+
+/* Restarts the device after writing out what is cached. */
+extern int reboot(int howto);
+int raf_restart(void) {
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    return ENOTSUP; // Never restart a host.
+#else
+    sync();
+    return reboot(0) == 0 ? 0 : errno;
+#endif
+}
 
 pid_t raf_process_pid(const char *name) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};

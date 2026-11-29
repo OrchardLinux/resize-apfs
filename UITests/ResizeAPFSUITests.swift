@@ -180,6 +180,53 @@ final class ResizeAPFSUITests: XCTestCase {
         XCTAssertTrue(app.buttons["adjustSize"].isEnabled)
     }
 
+    /// resize-apfs#28: iOS runs from its update snapshot. Rename and restart, then the
+    /// usual orig-fs removal is offered.
+    func testRenamingTheUpdateSnapshotThenRemovingOrigFS() throws {
+        try reset("updateSnapshot", scale: 1)
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["renameSnapshot"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["takeSnapshot"].exists, "no orig-fs to take while iOS runs from a snapshot")
+        let offer = XCTAttachment(screenshot: app.screenshot())
+        offer.name = "Update snapshot offer"; offer.lifetime = .keepAlways; add(offer)
+        app.buttons["renameSnapshot"].tap()
+        XCTAssertTrue(app.buttons["Restart"].waitForExistence(timeout: 3))
+        let dialog = XCTAttachment(screenshot: app.screenshot())
+        dialog.name = "Rename and restart"; dialog.lifetime = .keepAlways; add(dialog)
+        app.buttons["Restart"].tap()
+        XCTAssertTrue(app.staticTexts["restartingHeading"].waitForExistence(timeout: 5))
+        let restarting = XCTAttachment(screenshot: app.screenshot())
+        restarting.name = "Restarting"; restarting.lifetime = .keepAlways; add(restarting)
+        XCTAssertFalse(app.buttons["adjustSize"].exists)
+        XCTAssertTrue(app.buttons["removeSnapshot"].waitForExistence(timeout: 20), "after the restart, orig-fs can be removed")
+    }
+
+    /// resize-apfs#28 on checkra1n 0.12.4: iOS runs from the live volume, so its update
+    /// snapshot is removed in place, without a restart; orig-fs can then be taken.
+    func testRemovingTheUnusedUpdateSnapshotInPlace() throws {
+        try reset("updateSnapshotUnused")
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["removeSnapshot"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["renameSnapshot"].exists)
+        XCTAssertFalse(app.buttons["takeSnapshot"].exists, "no orig-fs to take beside iOS's update snapshot")
+        let offer = XCTAttachment(screenshot: app.screenshot())
+        offer.name = "Unused update snapshot offer"; offer.lifetime = .keepAlways; add(offer)
+        XCTAssertTrue(app.descendants(matching: .any)["Held by system snapshot"].waitForExistence(timeout: 5))
+        // iOS's use is what the container has allocated; the snapshot's share is held free space.
+        let used = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Used by '")).firstMatch
+        XCTAssertEqual(used.value as? String, "18.4 GB")
+        app.buttons["removeSnapshot"].tap()
+        XCTAssertTrue(app.staticTexts["Remove system snapshot?"].waitForExistence(timeout: 3))
+        let dialog = XCTAttachment(screenshot: app.screenshot())
+        dialog.name = "Remove system snapshot"; dialog.lifetime = .keepAlways; add(dialog)
+        app.buttons["Remove"].tap()
+        XCTAssertTrue(app.buttons["takeSnapshot"].waitForExistence(timeout: 8), "afterwards orig-fs can be taken")
+        XCTAssertFalse(app.buttons["removeSnapshot"].exists)
+        XCTAssertFalse(app.staticTexts["restartingHeading"].exists, "no restart")
+    }
+
     func testHeartbeatRemainsFreshDuringLongResize() throws {
         try reset("longSilence", scale: 0.4)
         let app = XCUIApplication()

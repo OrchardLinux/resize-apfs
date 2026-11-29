@@ -33,6 +33,12 @@ public final class DeviceEngine: @unchecked Sendable {
     private var systemSnapshot: SystemSnapshot?
     private var snapshotVolumes: [SnapshotVolume]?
     private var snapshotScannedAt: Date?
+    /// The update snapshot was renamed to orig-fs and the device restarts: no new
+    /// mutation, and no scan, which would still see / mounted from the old name.
+    private var restarting: SystemSnapshot?
+    /// Runs just before the restart that follows a rename (the session takes its app
+    /// off the Home Screen, which would not open without checkra1n).
+    public var beforeRestart: (() -> Void)?
 
     public init(source: DeviceSource, directory: URL, executable: String) throws {
         self.source = source; self.directory = directory; self.executable = executable
@@ -67,7 +73,7 @@ public final class DeviceEngine: @unchecked Sendable {
             guard !sampling else { return nil }
             sampling = true
             let idle = record?.operation.status != .running && !snapshotting
-            let due = snapshotScannedAt.map { Date().timeIntervalSince($0) >= 60 } ?? true
+            let due = restarting == nil && (snapshotScannedAt.map { Date().timeIntervalSince($0) >= 60 } ?? true)
             return (record?.operation.status != .running, idle && due)
         }
         guard let flags else { return }
@@ -198,7 +204,80 @@ public final class DeviceEngine: @unchecked Sendable {
         }
     }
 
+    /// The user closed the page of a finished operation. Written to the journal, so the page
+    /// stays closed for every copy of the app and after a restart; an operation that still
+    /// runs, or whose outcome is unknown, is not closed.
+    public func acknowledge(_ request: AcknowledgeRequest) throws -> ServiceSnapshot {
+        try sync {
+            if let operation = record?.operation, operation.id == request.operationID,
+               operation.status == .completed || operation.status == .stopped, operation.acknowledged != true {
+                record?.operation.acknowledged = true
+                try DeviceJournal.write(record!, to: directory.appendingPathComponent("operation.json"))
+            }
+            return try currentSnapshot()
+        }
+    }
+
     public func removeSnapshot(_ request: SnapshotRequest) throws -> ServiceSnapshot { try changeSnapshot(request, remove: true) }
+
+    /// Renames iOS's update snapshot, which a stock checkra1n boot mounts as /, to
+    /// orig-fs, as checkra1n's Install Cydia does, then restarts the device: without
+    /// a snapshot of that name iOS boots the live system volume, and orig-fs can then
+    /// be removed. Only the snapshot iOS runs from (`SystemSnapshots.running`), and
+    /// only when the boot data names that same snapshot. A live system volume mounted
+    /// read-only (checkra1n 0.12.4) is remounted writable first, and nothing else is
+    /// written to it. If anything does not hold, nothing is renamed and the device
+    /// does not restart.
+    public func renameSnapshot(_ request: SnapshotRequest) throws -> ServiceSnapshot {
+        try sync {
+            try ensureIdle()
+            guard self.source.writesEnabled, !self.source.isFixture else { throw ResizeError("This helper permits inspection only. The snapshot was not renamed.") }
+            guard SystemSnapshots.applicable else { throw ResizeError("This iOS version has no snapshot to manage here.") }
+            snapshotting = true
+        }
+        defer { sync { snapshotting = false } }
+        let source = source
+        var fresh = try DeviceInspector.inspect(source)
+        SystemSnapshots.fill(source, &fresh)
+        guard fresh.layout.revision == request.revision else { throw ResizeError("Storage changed. Inspect it again; the snapshot was not renamed.") }
+        guard let system = fresh.layout.systemSnapshot, system.renamable, system.name == request.name else {
+            throw ResizeError("iOS no longer runs from \(request.name). Nothing was renamed.")
+        }
+        guard SystemSnapshots.bootSnapshot() == system.name else {
+            throw ResizeError("iOS runs from \(system.name), but its boot data names another snapshot. Nothing was renamed, and the device does not restart.")
+        }
+        let target = SystemSnapshot.originalName
+        guard let before = SystemSnapshots.mounted(), before.contains(system.name) else {
+            throw ResizeError("The system volume's snapshots could not be listed. Nothing was renamed.")
+        }
+        guard !before.contains(target) else { throw ResizeError("A snapshot \(target) already exists. Nothing was renamed.") }
+        // checkra1n 0.12.4 mounts the live system volume read-only over its ramdisk; the
+        // rename needs it writable, as Odysseyra1n's bootstrap remounts it first.
+        let writable = raf_make_root_writable()
+        guard writable == 0 else {
+            throw ResizeError("The system volume could not be made writable: \(String(cString: strerror(writable))). Nothing was renamed, and the device does not restart.")
+        }
+        let status = raf_rename_snapshot(SystemSnapshots.mount, system.name, target)
+        guard status == 0 else {
+            throw ResizeError("Renaming the snapshot failed: \(String(cString: strerror(status))). Nothing was changed, and the device does not restart.")
+        }
+        guard let after = SystemSnapshots.mounted(), after.contains(target), !after.contains(system.name) else {
+            throw ResizeError("The rename reported success, but the snapshot list does not show \(target). The device does not restart; inspect it before going on.")
+        }
+        let pending = SystemSnapshot(present: true, removable: false, heldBytes: system.heldBytes, restartPending: true)
+        let snapshot: ServiceSnapshot = try sync {
+            restarting = pending
+            return try currentSnapshot()
+        }
+        // The app shows that the device restarts before it goes.
+        Thread { [self] in
+            Thread.sleep(forTimeInterval: 3)
+            beforeRestart?()
+            let status = raf_restart()
+            fputs("Resize APFS helper: restart failed: \(String(cString: strerror(status)))\n", stderr)
+        }.start()
+        return snapshot
+    }
     public func takeSnapshot(_ request: SnapshotRequest) throws -> ServiceSnapshot { try changeSnapshot(request, remove: false) }
 
     /// Removes or creates the system snapshot, as its own mutation: refused while
@@ -219,6 +298,12 @@ public final class DeviceEngine: @unchecked Sendable {
         guard fresh.layout.revision == request.revision else { throw ResizeError("Storage changed. Inspect it again; the snapshot was not changed.") }
         guard let system = fresh.layout.systemSnapshot, system.name == request.name else {
             throw ResizeError("The snapshot \(request.name) could not be checked. It was not changed.")
+        }
+        // checkra1n 0.12.4 mounts the live system volume read-only; removing or taking
+        // a snapshot needs it writable, as for the rename.
+        let writable = raf_make_root_writable()
+        guard writable == 0 else {
+            throw ResizeError("The system volume could not be made writable: \(String(cString: strerror(writable))). The snapshot was not changed.")
         }
         let status: Int32
         if remove {
@@ -544,8 +629,10 @@ public final class DeviceEngine: @unchecked Sendable {
     private func currentSnapshot() throws -> ServiceSnapshot {
         guard let inspection else { throw ResizeError(inspectionError) }
         // A completed operation the layout has moved on from is history, not news.
-        return ServiceSnapshot(mode: source.isFixture ? "fixture" : "device", layout: inspection.layout,
-                               operation: OperationHistory.reported(record?.operation, on: inspection.layout))
+        var layout = inspection.layout
+        if let restarting { layout.systemSnapshot = restarting }
+        return ServiceSnapshot(mode: source.isFixture ? "fixture" : "device", layout: layout,
+                               operation: OperationHistory.reported(record?.operation, on: layout))
     }
     private func accept(_ latest: DeviceInspection) {
         guard inspection == nil || latest.observedAt >= inspection!.observedAt else { return }
@@ -556,7 +643,7 @@ public final class DeviceEngine: @unchecked Sendable {
         record?.operation.observedAt = latest.observedAt
     }
     private func ensureIdle() throws {
-        guard !executing, !snapshotting, record?.operation.status != .running, record?.operation.status != .unknown else {
+        guard !executing, !snapshotting, restarting == nil, record?.operation.status != .running, record?.operation.status != .unknown else {
             throw ResizeError("An operation is active or its outcome is unknown. No new mutation is allowed.")
         }
     }

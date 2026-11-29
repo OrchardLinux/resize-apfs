@@ -15,12 +15,21 @@ public struct LocalRPCResponse: Codable, Sendable {
 
 public enum LocalFrames {
     public static let limit = 1_048_576
+    /// How long a reply may take: most calls answer at once.
+    public static let replySeconds = 4
     public static func configure(_ fd: Int32) throws {
-        var timeout = timeval(tv_sec: 4, tv_usec: 0)
+        var timeout = timeval(tv_sec: replySeconds, tv_usec: 0)
         var yes: Int32 = 1
         guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
               setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
               setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout.size(ofValue: yes))) == 0 else {
+            throw ResizeError("Cannot configure local IPC timeouts.")
+        }
+    }
+    /// Sets how long the next reads may wait.
+    public static func setReplyTimeout(_ fd: Int32, seconds: Int) throws {
+        var timeout = timeval(tv_sec: seconds, tv_usec: 0)
+        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else {
             throw ResizeError("Cannot configure local IPC timeouts.")
         }
     }
@@ -77,12 +86,17 @@ private final class LocalSocketTransport: @unchecked Sendable {
     init(directory: URL, elevate: LocalSocketResizeService.Elevation?) { self.directory = directory; self.elevate = elevate }
     deinit { if fd >= 0 { Darwin.close(fd) } }
 
-    func exchange<T: Decodable>(_ method: String, body: Data?, completion: @escaping ServiceCompletion<T>) {
+    /// `replySeconds`: how long the helper may take to answer this call.
+    func exchange<T: Decodable>(_ method: String, body: Data?, replySeconds: Int = LocalFrames.replySeconds,
+                                completion: @escaping ServiceCompletion<T>) {
         queue.async { [self] in
             do {
                 try connectIfNeeded()
                 try LocalFrames.write(JSONEncoder().encode(LocalRPCRequest(token: token!, method: method, body: body)), to: fd)
-                let response = try JSONDecoder().decode(LocalRPCResponse.self, from: LocalFrames.read(from: fd))
+                if replySeconds != LocalFrames.replySeconds { try LocalFrames.setReplyTimeout(fd, seconds: replySeconds) }
+                let reply = try LocalFrames.read(from: fd)
+                if replySeconds != LocalFrames.replySeconds { try LocalFrames.setReplyTimeout(fd, seconds: LocalFrames.replySeconds) }
+                let response = try JSONDecoder().decode(LocalRPCResponse.self, from: reply)
                 if let error = response.error {
                     if error.message == "Invalid local helper credentials." { token = nil }
                     throw error
@@ -143,7 +157,7 @@ public struct LocalSocketResizeService: ResizeService {
     /// Runs its argument where the helper's socket can be opened, and returns after it.
     public typealias Elevation = @Sendable (() -> Void) -> Void
     /// `elevate`: for an app that only reaches the helper's folder as root and outside its
-    /// sandbox (the app without DFU, App/StorageAccess.swift). Reading the credentials and
+    /// sandbox (the app without DFU, Access/StorageAccess.swift). Reading the credentials and
     /// connecting happen inside it; the open connection is used outside.
     public init(directory: URL = URL(fileURLWithPath: "/var/run/resize-apfs"), elevate: Elevation? = nil) {
         self.directory = directory
@@ -154,16 +168,29 @@ public struct LocalSocketResizeService: ResizeService {
     public func start(_ request: StartRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("start", encoding: request, completion: completion) }
     public func disconnect() { transport.disconnect() }
     public func stop(_ request: StopRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("stop", encoding: request, completion: completion) }
+    public func acknowledge(_ request: AcknowledgeRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("acknowledge", encoding: request, completion: completion) }
     public func configureMock(_ request: ScenarioRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) {
         completion(.failure(ResizeError("Mock configuration is not available on a device.")))
     }
 
-    public func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("removeSnapshot", encoding: request, completion: completion) }
-    public func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { call("takeSnapshot", encoding: request, completion: completion) }
+    // A snapshot change remounts, changes the snapshot and inspects the disk again,
+    // including APFS's minimum query: on nyg's J71 that outlasted the usual 4 s
+    // (resize-apfs#28), and the app reported a closed connection while it succeeded.
+    public static let snapshotReplySeconds = 120
+    public func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) {
+        call("removeSnapshot", encoding: request, replySeconds: Self.snapshotReplySeconds, completion: completion)
+    }
+    public func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) {
+        call("takeSnapshot", encoding: request, replySeconds: Self.snapshotReplySeconds, completion: completion)
+    }
+    public func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) {
+        call("renameSnapshot", encoding: request, replySeconds: Self.snapshotReplySeconds, completion: completion)
+    }
 
-    private func call<T: Decodable, B: Encodable>(_ method: String, encoding body: B, completion: @escaping ServiceCompletion<T>) {
+    private func call<T: Decodable, B: Encodable>(_ method: String, encoding body: B, replySeconds: Int = LocalFrames.replySeconds,
+                                                  completion: @escaping ServiceCompletion<T>) {
         let data: Data
         do { data = try JSONEncoder().encode(body) } catch { completion(.failure(error)); return }
-        transport.exchange(method, body: data, completion: completion)
+        transport.exchange(method, body: data, replySeconds: replySeconds, completion: completion)
     }
 }

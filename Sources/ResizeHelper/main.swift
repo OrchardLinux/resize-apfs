@@ -44,6 +44,15 @@ final class HelperServer: @unchecked Sendable {
         lockFD = open(stateDirectory.appendingPathComponent("helper.lock").path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw ResizeError("Another helper owns the operation journal.") }
         engine = try DeviceEngine(source: source, directory: stateDirectory, executable: executable)
+        if sessionApp {
+            // Without checkra1n the app would not open: it leaves the Home Screen
+            // before the restart, and the next session puts it back.
+            let app = (expectedUIPath as NSString).deletingLastPathComponent
+            engine.beforeRestart = {
+                do { try AppRegistration.unregister(app) }
+                catch { fputs("Resize APFS helper: \(error.localizedDescription)\n", stderr) }
+            }
+        }
         try FileManager.default.createDirectory(at: ipcDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var directoryInfo = stat()
         guard lstat(ipcDirectory.path, &directoryInfo) == 0,
@@ -129,6 +138,12 @@ final class HelperServer: @unchecked Sendable {
                         case "stop":
                             guard let data = request.body else { throw ResizeError("Missing stop request.") }
                             body = try encoder.encode(engine.stop(decoder.decode(StopRequest.self, from: data)))
+                        case "acknowledge":
+                            guard let data = request.body else { throw ResizeError("Missing acknowledge request.") }
+                            body = try encoder.encode(engine.acknowledge(decoder.decode(AcknowledgeRequest.self, from: data)))
+                        case "renameSnapshot":
+                            guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
+                            body = try encoder.encode(engine.renameSnapshot(decoder.decode(SnapshotRequest.self, from: data)))
                         case "removeSnapshot", "takeSnapshot":
                             guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
                             let snapshotRequest = try decoder.decode(SnapshotRequest.self, from: data)
@@ -183,7 +198,7 @@ do {
     // and the space each holds, as the app's Technical details show them. Read-only.
     if CommandLine.arguments.contains("--snapshots") {
         let source = DeviceSource(path: "/dev/disk0", writesEnabled: false)
-        var inspection = try DeviceInspector.inspect(source)
+        var inspection = try DeviceInspector.inspect(source, minimumReadOnly: true)
         SystemSnapshots.fill(source, &inspection)
         print("APFS container \(inspection.layout.apfs.bsdName): \(Capacity.gb(inspection.layout.containerBytes)), minimum \(inspection.layout.minimumContainerBytes.map(Capacity.gb) ?? "unknown")")
         guard let volumes = inspection.layout.snapshotVolumes else {
@@ -201,12 +216,24 @@ do {
     if CommandLine.arguments.contains("--operation-active") {
         exit(DeviceEngine.operationActive(directory: stateDirectory) ? 0 : 1)
     }
-    // The app without DFU (App/StorageAccess.swift): --embedded IDENTIFIER PROCESS.
+    // The app without DFU (Access/StorageAccess.swift): --embedded IDENTIFIER PROCESS.
     var embeddedApp: (identifier: String, process: String)?
     if let index = CommandLine.arguments.firstIndex(of: "--embedded") {
         guard index + 2 < CommandLine.arguments.count else { throw ResizeError("--embedded needs the app's identifier and process name.") }
         embeddedApp = (CommandLine.arguments[index + 1], CommandLine.arguments[index + 2])
     }
+    // The helper of the app installed without DFU is a launch daemon in the folder every
+    // jailbreak reads, so a boot through DFU (palera1n) starts it too. There the device has
+    // that boot's own copy of the app and its own helper; this one must neither open the
+    // installed copy nor serve it. /cores/binpack is palera1n's overlay, mounted only by
+    // such a boot. It stays idle instead of exiting, so launchd does not start it again.
+    #if os(iOS)
+    if embeddedApp != nil, FileManager.default.fileExists(atPath: "/cores/binpack") {
+        print("Resize APFS helper: the device was started through DFU; the installed app's helper stays idle")
+        fflush(stdout)
+        while true { sleep(3600) }
+    }
+    #endif
     let session = CommandLine.arguments.contains("--session")
     let uiPath = argument("--ui-path")
     guard session == (uiPath != nil) || !isDevice else {

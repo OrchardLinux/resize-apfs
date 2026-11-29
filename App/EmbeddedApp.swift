@@ -4,14 +4,16 @@ import ResizeCore
 extension StorageAccess.Configuration {
     /// Resize APFS without DFU.
     static let resizeAPFS = StorageAccess.Configuration(
-        name: "Resize APFS", state: "ResizeAPFS", folder: "/private/var/ResizeAPFS", label: "dev.omarchy.resize-apfs",
+        name: "Resize APFS", state: "ResizeAPFS", folder: "/private/var/ResizeAPFS", label: "org.orchardlinux.resize-apfs.installed-helper",
         payloads: [("resize-helper", "/var/jb/usr/libexec/resize-helper")],
         arguments: ["--allow-writes"],
         lock: "/var/root/Library/ResizeAPFS/helper.lock",
-        // What sessions of earlier releases (over SSH) left in the folder, and the Orchard
-        // installer's helper: both apps are the same app to iOS, so only one is on a device.
+        // What sessions of earlier releases (over SSH) left in the folder, and the launch
+        // daemon of earlier builds, under the name the boot through DFU also used: removed so
+        // the old job is not started beside the new one.
         leftovers: ["/private/var/ResizeAPFS/resize-helper", "/private/var/ResizeAPFS/helper.pid", "/private/var/ResizeAPFS/helper.log",
-                    "/var/jb/Library/LaunchDaemons/dev.orchard.installer.plist"])
+                    "/var/jb/Library/LaunchDaemons/dev.omarchy.resize-apfs.plist"],
+        ssh: true)
 }
 
 /// The app's start inside the Dopamine app: what AppDelegate does for the app booted with

@@ -63,16 +63,23 @@ def main():
                         help='the installed iOS major version (e.g. 15 or 12); skips the question')
     parser.add_argument('--dopamine', action='store_true',
                         help='use Dopamine instead of DFU: the app installed with your Apple ID (iOS 15 or later); skips the question')
+    parser.add_argument('--ssh', action='store_true',
+                        help='for developers, with Dopamine: also install an SSH server for root, reachable over USB '
+                             'only and only with your SSH public key (~/.ssh/id_ed25519.pub)')
     args = parser.parse_args()
     require(sys.version_info >= (3, 9), 'Python 3.9 or later is required.')
     require(sys.platform == 'darwin' or sys.platform.startswith('linux'), 'Use Linux or macOS to prepare the overlay.')
     payload = verify_package()
     chosen = route(args.ios, args.dopamine)
+    require(not args.ssh or chosen == 'dopamine', '--ssh is for the route without DFU (--dopamine).')
     if chosen == 'dopamine':
         import dopamine_route
+        import embed
+        # The key is checked before anything is downloaded.
+        ssh = embed.ssh_resources() if args.ssh else None
         ipa = pinned.provide('dopamine')
         if args.action == 'boot':
-            dopamine_route.run(ipa)
+            dopamine_route.run(ipa, ssh=ssh)
         return
     if chosen == 'checkra1n':
         import checkra1n_route

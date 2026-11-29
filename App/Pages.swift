@@ -116,6 +116,7 @@ struct Pages {
         case .checking: return connection()
         case .ready: break
         }
+        if model.restarting { return restarting() }
         switch model.state {
         case .loading: views += connection()
         case .overview: views += overview()
@@ -204,6 +205,17 @@ struct Pages {
 
     // MARK: Connection
 
+    /// After the update snapshot was renamed: the device restarts, and the terminal
+    /// starts checkra1n again.
+    private func restarting() -> [UIView] {
+        let heading = label("Restarting", Theme.font(m.title, .semibold, .largeTitle), Theme.ink)
+        heading.accessibilityTraits = .header
+        heading.accessibilityIdentifier = "restartingHeading"
+        return [statusHeading(StatusBadge(.working, size: m.badge), heading, [
+            "The snapshot is now orig-fs. The device restarts in a moment. Then follow the terminal: after checkra1n, Resize APFS opens again and offers to remove orig-fs.",
+        ])]
+    }
+
     private func connection() -> [UIView] {
         let heading = label(model.isSimulator ? "Connect to the mock service" : "Connecting to storage helper",
                             Theme.font(m.title, .semibold, .largeTitle), Theme.ink)
@@ -273,15 +285,19 @@ struct Pages {
             ? stack(.horizontal, 32, [capacity("APFS container", layout.containerBytes), capacity("Backing partition", layout.backingBytes), spacer()], align: .top)
             : capacity("Capacity", layout.containerBytes)
         let system = layout.systemSnapshot
-        let held = system.flatMap { $0.present ? $0.heldBytes : nil }.map { min(max(0, $0), layout.allocatedBytes) } ?? 0
-        let used = max(0, layout.allocatedBytes - held)
+        // What a snapshot holds is how far it keeps APFS from shrinking: free space a
+        // shrink can't reclaim, not part of what iOS uses. Its blocks are mostly shared
+        // with the live system, so subtracting it from the use showed "Used by iOS 0 GB"
+        // on nyg's J71 (resize-apfs#28).
+        let used = layout.allocatedBytes
+        let held = system.flatMap { $0.present ? $0.heldBytes : nil }.map { min(max(0, $0), layout.freeInsideBytes) } ?? 0
         let usage = UsageBar(total: layout.containerBytes, parts: [(used, Theme.blue), (held, Theme.snapshot)])
         var legend: [UIView] = [LegendRow(m, swatch: Theme.blue, title: "Used by \(osName)", value: Capacity.gb(used))]
-        if let system, system.present, system.removable {
-            legend.append(LegendRow(m, swatch: held > 0 ? Theme.snapshot : nil, title: "Held by snapshot \(system.name)",
+        if let system, system.present, system.removable || system.renamable {
+            legend.append(LegendRow(m, swatch: held > 0 ? Theme.snapshot : nil, title: system.isUpdate ? "Held by system snapshot" : "Held by snapshot \(system.name)",
                                     value: system.heldBytes == nil ? "Present" : Capacity.gb(held), indent: held == 0))
         }
-        legend.append(LegendRow(m, swatch: Theme.track, title: "Free", value: Capacity.gb(layout.freeInsideBytes)))
+        legend.append(LegendRow(m, swatch: Theme.track, title: "Free", value: Capacity.gb(max(0, layout.freeInsideBytes - held))))
         legend.append(LegendRow(m, swatch: nil, title: "Adjacent unallocated space", value: Capacity.gb(layout.adjacentFreeBytes), indent: true,
                                 valueIdentifier: "Adjacent unallocated spaceValue"))
         let rule = UIView(); rule.backgroundColor = Theme.separator
@@ -303,9 +319,23 @@ struct Pages {
 
     /// The yellow offer to remove the system snapshot, in the overview and the editor.
     func snapshotOffer(_ layout: StorageLayout, editor: Bool) -> UIView? {
+        if let system = layout.systemSnapshot, system.renamable {
+            guard !editor else { return nil }
+            let held = system.heldBytes.flatMap { $0 > 0 ? Capacity.gb($0) : nil }
+            return WarningBox(m, icon: .history, title: held.map { "System snapshot holds \($0)" } ?? "System snapshot holds space",
+                              paragraphs: ["\(osName) runs from it, so it can’t be removed yet. Resize APFS renames it to orig-fs and restarts the device; after that, removing it frees the space."],
+                              action: (title: "Rename and restart…", identifier: "renameSnapshot", run: { [weak root] in root?.confirmRenameSnapshot() }, enabled: !model.busy))
+        }
         // A snapshot known to hold nothing (just taken) is not worth an offer.
         guard let system = layout.systemSnapshot, system.present, system.removable, system.heldBytes != 0 else { return nil }
         let held = system.heldBytes.flatMap { $0 > 0 ? Capacity.gb($0) : nil }
+        // iOS's update snapshot while iOS runs from the live volume (checkra1n 0.12.4).
+        if system.isUpdate {
+            guard !editor else { return nil }
+            return WarningBox(m, icon: .history, title: held.map { "System snapshot holds \($0)" } ?? "System snapshot holds space",
+                              paragraphs: ["\(osName) doesn’t run from it, so Resize APFS can remove it now, without a restart. \(osName) then starts without it, as after checkra1n’s Install Cydia."],
+                              action: (title: "Remove snapshot…", identifier: "removeSnapshot", run: { [weak root] in root?.confirmRemoveSnapshot() }, enabled: !model.busy))
+        }
         let breaks = "breaks checkra1n’s Restore System until a new snapshot is taken."
         let title: String, detail: String
         if editor {
@@ -322,7 +352,7 @@ struct Pages {
 
     /// A full-width row in a card that runs an action, like "Technical details".
     private func cardAction(_ title: String, color: UIColor, identifier: String, action: @escaping () -> Void) -> UIView {
-        let row = stack(.horizontal, 8, [label(title, Theme.font(m.row + 1), model.busy ? Theme.faint : color), spacer(),
+        let row = stack(.horizontal, 8, [keepingOneLine(label(title, Theme.font(m.row + 1), model.busy ? Theme.faint : color)), spacer(),
                                          Icon.chevronRight.view(15, color: model.busy ? Theme.faint : color)], align: .center)
         let button = RowButton(content: row, action: action)
         button.accessibilityIdentifier = identifier
@@ -564,6 +594,7 @@ struct Pages {
         case .failed: return [ActionButton(title: "Try again", identifier: "tryAgain") { [model] in model.retryAccess() }]
         case .ready: break
         }
+        if model.restarting { return [] }
         switch model.state {
         case .overview:
             var views: [UIView] = []

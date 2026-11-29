@@ -60,7 +60,7 @@ for resource in "$products/ResizeAPFS.app"/*; do
   esac
 done
 # With something in front of it, the helper is not a program to whoever signs the app with an
-# Apple ID, so it keeps the signature and entitlements from above (App/StorageAccess.swift
+# Apple ID, so it keeps the signature and entitlements from above (Access/StorageAccess.swift
 # takes the prefix off again).
 { printf 'RESIZE-APFS-HELPER\n'; cat out/device/resize-helper; } > "$access/Resources/resize-helper.payload"
 if find out/device -name '*.mobileprovision' | grep -q .; then

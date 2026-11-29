@@ -74,6 +74,8 @@ final class AppModel {
     var operation: ResizeCore.Operation? { snapshot?.operation }
     /// The progress page: while an operation runs, also while reconnecting to it. A
     /// finished operation has no progress to show, whatever the connection does.
+    /// The update snapshot was renamed and the device restarts: nothing else to do here.
+    var restarting: Bool { layout?.systemSnapshot?.restartPending == true }
     var showsProgress: Bool {
         [.submitting, .running, .verifying].contains(state) || (state == .reconnecting && operation?.isActive == true)
     }
@@ -369,6 +371,9 @@ final class AppModel {
         do {
             try machine.acknowledge(operation)
             UserDefaults.standard.set(operation.id.uuidString, forKey: "acknowledgedOperation")
+            // The helper keeps it with the operation: this copy's own settings are not what
+            // another copy of the app, or this one installed again, reads.
+            service.acknowledge(AcknowledgeRequest(operationID: operation.id)) { _ in }
             reviewedPlan = nil; error = nil
         } catch { self.error = error.localizedDescription }
         notify()
@@ -382,7 +387,10 @@ final class AppModel {
     /// editing continues with the new limit instead of "Storage changed".
     func removeSnapshot() { snapshotAction(remove: true) }
     func takeSnapshot() { snapshotAction(remove: false) }
-    private func snapshotAction(remove: Bool) {
+    /// Rename iOS's update snapshot to orig-fs (after the user confirmed); the helper
+    /// then restarts the device.
+    func renameSnapshot() { snapshotAction(remove: nil) }
+    private func snapshotAction(remove: Bool?) {
         guard [.overview, .editor].contains(state), let layout, let system = layout.systemSnapshot, !busy else { return }
         busy = true; error = nil
         notify()
@@ -401,8 +409,11 @@ final class AppModel {
                 }
             }
         }
-        if remove { service.removeSnapshot(request, completion: completion) }
-        else { service.takeSnapshot(request, completion: completion) }
+        switch remove {
+        case true?: service.removeSnapshot(request, completion: completion)
+        case false?: service.takeSnapshot(request, completion: completion)
+        case nil: service.renameSnapshot(request, completion: completion)
+        }
     }
 
     // MARK: Simulator mock service

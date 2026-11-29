@@ -32,6 +32,10 @@ public struct Operation: Codable, Equatable, Sendable {
     public var stopRequested: Bool?
     /// The operation ended because of that request, not because of an error.
     public var stoppedByUser: Bool?
+    /// The user has seen how the operation ended and closed that page (Done). Absent: not
+    /// yet. Kept with the operation, where every copy of the app finds it: the copy a boot
+    /// through DFU brings, the installed one, and one installed again later.
+    public var acknowledged: Bool?
     public var currentStep: OperationStep? { plan.steps.indices.contains(stepIndex) ? plan.steps[stepIndex] : nil }
     public var isActive: Bool { status == .running }
 
@@ -63,7 +67,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
 public enum MockScenario: String, Codable, CaseIterable, Sendable {
     case normal, freeSpace, mismatch, linuxBlocked, longSilence, disconnect
     case resizeError, partitionError, verificationError, workerCrash, rejectedSizing, noPrivileges, invalidLayout
-    case snapshot, snapshotProtected
+    case snapshot, snapshotProtected, updateSnapshot, updateSnapshotUnused
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -82,6 +86,8 @@ public enum MockScenario: String, Codable, CaseIterable, Sendable {
         case .invalidLayout: return "GPT copies disagree"
         case .snapshot: return "orig-fs snapshot holds space (iOS 12-14)"
         case .snapshotProtected: return "orig-fs is the snapshot iOS reverts to"
+        case .updateSnapshot: return "iOS runs from its update snapshot (stock checkra1n boot)"
+        case .updateSnapshotUnused: return "iOS's update snapshot not in use (checkra1n 0.12.4)"
         }
     }
 }
@@ -106,6 +112,11 @@ public struct StopRequest: Codable, Sendable {
     public init(operationID: UUID) { self.operationID = operationID }
 }
 
+public struct AcknowledgeRequest: Codable, Sendable {
+    public var operationID: UUID
+    public init(operationID: UUID) { self.operationID = operationID }
+}
+
 public struct ScenarioRequest: Codable, Sendable {
     public var scenario: MockScenario
     public var timeScale: Double
@@ -125,11 +136,15 @@ public protocol ResizeService: Sendable {
     func plan(_ request: PlanRequest, completion: @escaping ServiceCompletion<ResizePlan>)
     func start(_ request: StartRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
     func stop(_ request: StopRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
+    /// Records that the user closed a finished operation's page.
+    func acknowledge(_ request: AcknowledgeRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
     /// Drops an open connection; the next request opens a new one.
     func disconnect()
     func configureMock(_ request: ScenarioRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
     func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
     func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
+    /// Renames the update snapshot iOS runs from to orig-fs; the device restarts.
+    func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>)
 }
 
 public extension ResizeService {
@@ -159,6 +174,9 @@ public extension ResizeService {
     func takeSnapshot(_ request: SnapshotRequest) async throws -> ServiceSnapshot {
         try await withCheckedThrowingContinuation { c in takeSnapshot(request) { c.resume(with: $0) } }
     }
+    func renameSnapshot(_ request: SnapshotRequest) async throws -> ServiceSnapshot {
+        try await withCheckedThrowingContinuation { c in renameSnapshot(request) { c.resume(with: $0) } }
+    }
 }
 
 public struct HTTPResizeService: ResizeService {
@@ -168,9 +186,11 @@ public struct HTTPResizeService: ResizeService {
     public func plan(_ request: PlanRequest, completion: @escaping ServiceCompletion<ResizePlan>) { send("plan", encoding: request, completion: completion) }
     public func start(_ request: StartRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("operations", encoding: request, completion: completion) }
     public func stop(_ request: StopRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("operations/stop", encoding: request, completion: completion) }
+    public func acknowledge(_ request: AcknowledgeRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("operations/acknowledge", encoding: request, completion: completion) }
     public func configureMock(_ request: ScenarioRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("admin/scenario", encoding: request, completion: completion) }
     public func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("snapshots/remove", encoding: request, completion: completion) }
     public func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("snapshots/take", encoding: request, completion: completion) }
+    public func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { send("snapshots/rename", encoding: request, completion: completion) }
 
     private func send<T: Decodable, B: Encodable>(_ path: String, encoding body: B, completion: @escaping ServiceCompletion<T>) {
         let data: Data
@@ -207,7 +227,9 @@ public struct UnavailableDeviceService: ResizeService {
     public func plan(_ request: PlanRequest, completion: @escaping ServiceCompletion<ResizePlan>) { completion(.failure(error)) }
     public func start(_ request: StartRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
     public func stop(_ request: StopRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
+    public func acknowledge(_ request: AcknowledgeRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
     public func configureMock(_ request: ScenarioRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
     public func removeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
     public func takeSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
+    public func renameSnapshot(_ request: SnapshotRequest, completion: @escaping ServiceCompletion<ServiceSnapshot>) { completion(.failure(error)) }
 }

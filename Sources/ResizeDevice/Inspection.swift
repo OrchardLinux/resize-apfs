@@ -94,7 +94,10 @@ public enum DeviceInspector {
         return bytes
     }
 
-    public static func inspect(_ source: DeviceSource, queryMinimum: Bool = true, minimumMaxAge: TimeInterval = 60) throws -> DeviceInspection {
+    /// `minimumReadOnly`: ask APFS's minimum even for a read-only source, for the
+    /// helper's --snapshots (the query changes nothing).
+    public static func inspect(_ source: DeviceSource, queryMinimum: Bool = true, minimumMaxAge: TimeInterval = 60,
+                               minimumReadOnly: Bool = false) throws -> DeviceInspection {
         let disk = try RawDisk(source)
         let gpt = try disk.gpt()
         let parts = try gpt.partitions(diskName: "disk0")
@@ -108,7 +111,7 @@ public enum DeviceInspector {
             return try disk.read(part.firstLBA * disk.sectorSize + offset, length)
         }
         var minimum: Int64?
-        if queryMinimum && source.writesEnabled && !source.isFixture {
+        if queryMinimum && (source.writesEnabled || minimumReadOnly) && !source.isFixture {
             // Checked against the metadata read just now, whether reused or fresh.
             let key = "\(part.bsdName)|\(metadata.containerID)|\(metadata.capacityBytes)"
             if let bytes = apfsMinimum(part.bsdName, key: key, maxAge: minimumMaxAge),

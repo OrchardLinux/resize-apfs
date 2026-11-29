@@ -26,7 +26,7 @@ Resize APFS. The original boot hooks and daemon remain. The release ZIP contains
 our payload, launcher, Linux host tools and their corresponding source.
 
 The loader bundle retains the stock `palera1nLoader.app` path for boot compatibility;
-its bundle identifier is `dev.omarchy.resize-apfs`. Overlay SSH, telnet and debug
+its bundle identifier is `org.orchardlinux.resize-apfs`. Overlay SSH, telnet and debug
 shell listeners are disabled. Existing jailbreak services outside this overlay
 are not removed or reconfigured.
 
@@ -117,9 +117,17 @@ configuration and disabled network listeners.
 over checkra1n's SSH server, for one session only. On the device it uses only
 `sh`, `mkdir`, `cat`, `chmod`, `rm` and `kill`.
 
-Nothing goes to the system partition. A stock checkra1n boot mounts the system snapshot
-read-only (`mount -uw /` fails with EBUSY), and making it writable means checkra1n's
-"Install Cydia", which renames the snapshot: the session never asks for that. The app is
+Nothing is copied to the system partition. A stock checkra1n boot mounts / from iOS's
+update snapshot (`com.apple.os.update-` and the boot manifest hash; `mount -uw /` fails
+with EBUSY), and that snapshot keeps APFS from shrinking past what the system used when
+it was taken. The session never asks for checkra1n's "Install Cydia". Instead the app
+offers "Rename and restart": the helper renames that snapshot to `orig-fs`, as Install
+Cydia does (`fs_snapshot_rename` on `/`, which checkra1n's kernel patches allow for the
+mounted snapshot), only when `statfs("/")` shows / mounted from it and the boot data
+names the same snapshot. It then takes the app off the Home Screen and restarts the
+device. Without a snapshot of that name iOS boots the live system volume, and the next
+session offers to remove `orig-fs`. If the rename fails, nothing changes and the device
+does not restart. The app is
 registered as an unsandboxed system app from the data partition, as checkra1n 0.12.4
 registers its own loader on every boot: its post-mount hook runs
 `/binpack/usr/bin/uicache --path /var/binpack/Applications/loader.app/`, with the loader
@@ -188,7 +196,7 @@ the steps, what we depend on and what to do when something changed.
 
 ### On the device
 
-`App/StorageAccess.swift` runs when the app opens:
+`Access/StorageAccess.swift` runs when the app opens:
 
 1. Access is there (`isJailbroken`): go on to 3.
 2. Otherwise the app shows **Storage access**: what will happen, and **Continue**. Nothing is
@@ -214,7 +222,7 @@ the steps, what we depend on and what to do when something changed.
    same notice and **Try again** instead of trying again by itself.
 3. As root and outside the sandbox (`runAsRoot:` and `runUnsandboxed:`), the app puts the helper
    at `/var/jb/usr/libexec/resize-helper` and its launch daemon at
-   `/var/jb/Library/LaunchDaemons/dev.omarchy.resize-apfs.plist`, unless both are there
+   `/var/jb/Library/LaunchDaemons/org.orchardlinux.resize-apfs.installed-helper.plist`, unless both are there
    unchanged. The helper must be inside the jailbreak root: launchd may not start programs
    from the data partition on iOS 15 and later. Right after obtaining access this happens
    before the screen restart, which then starts the daemon (Dopamine loads that folder's
@@ -243,10 +251,11 @@ with an Apple ID re-signs every program in it, which would cost the helper its e
 
 ### Signing and installing
 
-The launcher asks the user to confirm Developer Mode is on. On a Mac whose Xcode is signed in,
+The launcher signs and installs first, then asks the user to turn on Developer Mode, which iOS
+lists only once a developer-signed app is installed. On a Mac whose Xcode is signed in,
 `scripts/xcode_signing.py` signs the app with that account: Xcode builds a one-file stub app
 with automatic signing for the connected device (registering it and making the profile), the
-stub's profile, entitlements and certificate sign the app as `dev.orchard.dopamine.<team>`, and
+stub's profile, entitlements and certificate sign the app as `org.orchardlinux.resize-apfs.<team>`, and
 `devicectl` installs it. Otherwise `scripts/sideload.py` signs and installs it with the pinned
 xtool (2.0.0-beta.2; AppImage on Linux, notarized app on macOS, run with `XTL_CLI=1`):
 `xtool auth login` once, in the user's terminal, then `xtool install --usb --udid`, which
@@ -256,3 +265,34 @@ signed the plain Dopamine with, so the app replaces that one in place. The expir
 Orchard's cache; a still-valid copy of the same app is not signed again (on a Mac, devicectl
 also confirms it is still installed). Signing happens only on the user's computer with their
 account; releases never contain anything team-signed.
+
+### SSH for development
+
+For developers who want a root shell on their own test device. Off unless asked for:
+
+    ./resize-apfs boot --dopamine --ssh
+
+`--ssh` adds to the app OpenSSH's `sshd` and `ssh-keygen` from Procursus's rootless packages
+(pinned in `scripts/tools.py`; every library they load is already in the files Dopamine
+unpacks) and your public key, the first of `~/.ssh/id_ed25519.pub`, `id_ecdsa.pub` and
+`id_rsa.pub`. Without one the launcher refuses `--ssh`. Like the helper, each program travels
+behind a prefix (`RESIZE-APFS-SSH\n`), so signing with an Apple ID leaves it alone.
+
+The app installs them with the helper: `/var/jb/usr/libexec/resize-apfs-sshd` and
+`resize-apfs-ssh-keygen`, the key as `/var/jb/etc/ssh/resize-apfs_authorized_keys` (root's
+own `~/.ssh/authorized_keys` is left alone), and the launch daemon
+`/var/jb/Library/LaunchDaemons/org.orchardlinux.resize-apfs.ssh.plist`. The server starts
+with the next screen restart, makes its host key on its first start
+(`/var/jb/etc/ssh/ssh_host_ed25519_key`) and runs as root. It takes keys only, no passwords,
+and listens only on `127.0.0.1:22`, so it is reached over USB, not over Wi-Fi:
+
+    iproxy 2222 22
+    ssh -p 2222 root@localhost
+
+There is no sftp server, so `scp` and `sftp` do not work. Copy a file through the shell
+instead:
+
+    ssh -p 2222 root@localhost 'cat > PATH' < FILE
+
+To turn it off, install the app again without `--ssh`: when it opens, it removes the daemon,
+the programs and the key file.

@@ -154,15 +154,21 @@ def still_signed(key, udid, now=None, root=None, run=subprocess.run, identifier=
 
 
 def install(ipa, udid, ask=input, run=subprocess.run, root=None, payload=None, provide=tools.provide,
-            team=None):
+            team=None, ssh=None):
     """Put Resize APFS into the Dopamine `ipa`, sign it with the user's Apple ID and install it
     on `udid` after one confirmation, unless a signed copy is still installed. `team`: Xcode's
-    account (xcode_team), or None for xtool."""
+    account (xcode_team), or None for xtool. `ssh`: the opt-in SSH server's files
+    (embed.ssh_resources), or None."""
     payload = PAYLOAD if payload is None else payload
     team = xcode_team(ask, run) if team is None else (team or None)
     identifier = xcode_signing.bundle_id(team[0]) if team else 'com.opa334.Dopamine'
     # The installed copy is kept only when it was made from the same Dopamine and payload, the same way.
-    key = hashlib.sha256(' '.join([identifier, tools.sha256_file(ipa), payload_key(payload)]).encode()).hexdigest()
+    parts = [identifier, tools.sha256_file(ipa), payload_key(payload)]
+    # With or without the SSH server is a different app: switching either way installs again.
+    if ssh:
+        parts.append(hashlib.sha256(b''.join(name.encode() + b' ' + hashlib.sha256(data).digest()
+                                             for name, data in sorted(ssh.items()))).hexdigest())
+    key = hashlib.sha256(' '.join(parts).encode()).hexdigest()
     expires = still_signed(key, udid, root=root, run=run, identifier=identifier)
     if expires:
         print(f'{APP} is installed and signed until {expires:%d %b %Y}.')
@@ -171,7 +177,7 @@ def install(ipa, udid, ask=input, run=subprocess.run, root=None, payload=None, p
     ask(f'Sign {APP} with {account} and install it on {describe(udid, run)}. Press Enter to continue. ')
     with tempfile.TemporaryDirectory(prefix='resize-apfs-sign-') as work:
         work = pathlib.Path(work)
-        prepared = embed.prepared_ipa(ipa, work / 'prepared', payload, APP.replace(' ', ''))
+        prepared = embed.prepared_ipa(ipa, work / 'prepared', payload, ssh, name=APP.replace(' ', ''))
         if team:
             when = install_with_xcode(prepared, work / 'xcode', team[0], identifier, udid, run)
         else:

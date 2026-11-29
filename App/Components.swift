@@ -24,6 +24,16 @@ func spacer() -> UIView {
     return view
 }
 
+/// `label` at least as wide as its text on one line, where that fits. iOS 12
+/// may otherwise give a row to the spacer beside the label and squeeze it, to
+/// one letter per line at worst.
+func keepingOneLine(_ label: UILabel) -> UILabel {
+    let width = label.widthAnchor.constraint(greaterThanOrEqualToConstant: ceil(label.intrinsicContentSize.width))
+    width.priority = UILayoutPriority(999)
+    width.isActive = true
+    return label
+}
+
 func swatch(_ color: UIColor, size: CGFloat = 8) -> UIView {
     let view = UIView()
     view.backgroundColor = color
@@ -140,7 +150,9 @@ final class ChangeRow: UIStackView {
         axis = .horizontal; spacing = 12; alignment = .center
         let lead = stack(.horizontal, 8, [], align: .center)
         if let color { lead.addArrangedSubview(swatch(color)) }
-        lead.addArrangedSubview(label(title, Theme.font(metrics.row), Theme.muted))
+        // iOS 12 otherwise squeezed "APFS" and "Unallocated" in Review changes to one
+        // letter per line (resize-apfs#28, as #29 for the disk legend).
+        lead.addArrangedSubview(keepingOneLine(label(title, Theme.font(metrics.row), Theme.muted)))
         let values = stack(.horizontal, 6, [label(before, Theme.digits(metrics.row), Theme.muted, lines: 1),
                                             Icon.arrowRight.view(12, color: Theme.faint),
                                             label(after, Theme.digits(metrics.row, .semibold), Theme.ink, lines: 1)], align: .center)
@@ -520,7 +532,7 @@ func diskLegend(_ m: Metrics, _ layout: StorageLayout) -> UIView {
     let perRow = m.regular ? 4 : (m.narrow ? 1 : 2)
     let rows = stride(from: 0, to: items.count, by: perRow).map { start -> UIView in
         let row = stack(.horizontal, 16, items[start..<min(start + perRow, items.count)].map { item in
-            stack(.horizontal, 7, [swatch(item.0, size: 8), label(item.1, Theme.font(m.caption), Theme.muted)], align: .center)
+            stack(.horizontal, 7, [swatch(item.0, size: 8), keepingOneLine(label(item.1, Theme.font(m.caption), Theme.muted))], align: .center)
         }, align: .center)
         row.addArrangedSubview(spacer())
         return row
