@@ -177,7 +177,7 @@ class EmbedTests(unittest.TestCase):
             self.assertNotIn(self.resources()[name][:4], {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe'})
 
     def test_embed_and_app_agree_on_the_prefix_and_names(self):
-        app = (ROOT / 'App/StorageAccess.swift').read_text()
+        app = (ROOT / 'Access/StorageAccess.swift').read_text()
         self.assertIn(r'Data("RESIZE-APFS-SSH\n".utf8)', app)
         self.assertEqual(embed.SSH_PREFIX, b'RESIZE-APFS-SSH\n')
         for name in embed.SSH_PAYLOADS.values():
@@ -185,7 +185,7 @@ class EmbedTests(unittest.TestCase):
         self.assertIn(f'forResource: "{embed.SSH_KEYS}"', app)
 
     def test_the_daemon_listens_only_on_the_device_itself_and_takes_keys_only(self):
-        app = (ROOT / 'App/StorageAccess.swift').read_text()
+        app = (ROOT / 'Access/StorageAccess.swift').read_text()
         # launchd holds the socket, only on 127.0.0.1, and starts sshd per connection.
         self.assertIn('"SockNodeName": "127.0.0.1", "SockServiceName": "22"', app)
         self.assertIn('"-i"', app)
@@ -194,7 +194,7 @@ class EmbedTests(unittest.TestCase):
             self.assertIn(option, app)
 
     def test_the_key_goes_to_a_file_of_our_own_that_a_default_install_removes(self):
-        app = (ROOT / 'App/StorageAccess.swift').read_text()
+        app = (ROOT / 'Access/StorageAccess.swift').read_text()
         self.assertNotIn('/var/root/.ssh', app, "root's own authorized_keys is left alone")
         self.assertIn('static let sshFolder = "/var/jb/etc/ssh"', app)
         self.assertIn('static let sshKeys = sshFolder + "/resize-apfs_authorized_keys"', app)

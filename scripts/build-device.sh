@@ -46,7 +46,7 @@ xcrun --sdk iphoneos clang -target "$target" -isysroot "$sdk" -Os -fobjc-arc -fm
 # AppDelegate.swift is the other start of the app (its own executable); here Dopamine's runs.
 xcrun --sdk iphoneos swiftc -target "$target" -sdk "$sdk" -swift-version 5 -O \
   -parse-as-library -emit-library -module-name ResizeAccess \
-  -F "$products" -framework ResizeCore $(ls App/*.swift | grep -v '^App/AppDelegate.swift$') "$build/AccessBridge.o" \
+  -F "$products" -framework ResizeCore $(ls App/*.swift | grep -v '^App/AppDelegate.swift$') Access/StorageAccess.swift "$build/AccessBridge.o" \
   -Xlinker -install_name -Xlinker @executable_path/Frameworks/ResizeAccess.dylib \
   -o "$access/ResizeAccess.dylib"
 xcrun --sdk iphoneos strip -x "$access/ResizeAccess.dylib"
@@ -60,7 +60,7 @@ for resource in "$products/ResizeAPFS.app"/*; do
   esac
 done
 # With something in front of it, the helper is not a program to whoever signs the app with an
-# Apple ID, so it keeps the signature and entitlements from above (App/StorageAccess.swift
+# Apple ID, so it keeps the signature and entitlements from above (Access/StorageAccess.swift
 # takes the prefix off again).
 { printf 'RESIZE-APFS-HELPER\n'; cat out/device/resize-helper; } > "$access/Resources/resize-helper.payload"
 if find out/device -name '*.mobileprovision' | grep -q .; then

@@ -108,6 +108,7 @@ class MergeTests(unittest.TestCase):
             info = plistlib.loads(archive.read(app + 'Info.plist'))
             self.assertEqual(info['CFBundleDisplayName'], 'Resize APFS')
             self.assertEqual(info['UIAppFonts'], ['Fonts/Mono.ttf'])
+            self.assertEqual(info['OrchardSystem'], 'Omarchy A', "an app's own settings come along")
             self.assertNotIn(embed.SCENES, info, "Dopamine's own interface must not start")
             self.assertNotIn('NSPhotoLibraryUsageDescription', info)
             self.assertEqual(info['CFBundleExecutable'], 'Dopamine')
@@ -134,7 +135,7 @@ class MergeTests(unittest.TestCase):
 
     def test_build_and_app_agree_on_what_precedes_the_helper(self):
         build = (ROOT / 'scripts/build-device.sh').read_text()
-        app = (ROOT / 'App/StorageAccess.swift').read_text()
+        app = (ROOT / 'Access/StorageAccess.swift').read_text()
         self.assertIn(r"printf 'RESIZE-APFS-HELPER\n'", build)
         self.assertIn(r'Data("RESIZE-APFS-HELPER\n".utf8)', app)
 

@@ -2,7 +2,7 @@
 //
 // Dopamine's own interface is never shown: scripts/embed.py takes its scene configuration out
 // of Info.plist, so its app delegate makes no window, and this library puts up the Resize APFS
-// window once the app has launched. The app's Swift side (App/StorageAccess.swift) reaches
+// window once the app has launched. The app's Swift side (Access/StorageAccess.swift) reaches
 // Dopamine only through RAFAccessBridge below, which calls only what DopamineInterface.h lists.
 #import <UIKit/UIKit.h>
 #import "DopamineInterface.h"

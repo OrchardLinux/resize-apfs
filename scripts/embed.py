@@ -1,16 +1,18 @@
-"""Resize APFS inside the pinned Dopamine app: one app for the route without DFU.
+"""An app inside the pinned Dopamine app: one app for the route without DFU. Resize APFS
+here; the Orchard installer (tools repository) uses this file from a checkout of this one.
 
 The official Dopamine release (tools.py pins it by size and SHA-256) stays as it is, except:
 
-- its executable gets one more library to load, `Frameworks/ResizeAccess.dylib`: the Resize
-  APFS interface plus the few calls into Dopamine it makes (Access/DopamineInterface.h);
+- its executable gets one more library to load, the payload's one `*.dylib` in `Frameworks`
+  (`ResizeAccess.dylib` here): the app's interface plus the few calls into Dopamine it makes
+  (Access/DopamineInterface.h);
 - Info.plist loses Dopamine's scene configuration, so Dopamine's own interface never appears,
   and takes the name, icon, launch screen and fonts of Resize APFS;
-- the Resize APFS resources and the storage helper (`resize-helper.payload`) are added.
+- the app's resources and what its helper needs (`*.payload`) are added.
   Dopamine's own files all stay, its image catalog too: its code draws from it;
 - only with `--ssh` (ssh_resources): an SSH server for developers, `sshd` and `ssh-keygen`
   from the pinned OpenSSH packages (tools.SSH), and the user's public key. The app installs
-  them on the device (App/StorageAccess.swift); without them it removes the server again.
+  them on the device (Access/StorageAccess.swift); without them it removes the server again.
 
 Nothing of Dopamine is rebuilt or removed. Everything here runs on the user's computer, on
 Linux and macOS, before the app is signed with the user's Apple ID (sideload.py).
@@ -25,6 +27,13 @@ import tools
 from image_format import require
 
 LIBRARY = '@executable_path/Frameworks/ResizeAccess.dylib'
+
+
+def library(payload):
+    """The payload's one library: (its file, the path the executable loads it by)."""
+    found = sorted(pathlib.Path(payload).glob('*.dylib'))
+    require(len(found) == 1, 'The app payload does not hold exactly one library.')
+    return found[0], '@executable_path/Frameworks/' + found[0].name
 # What Access/AccessBridge.m calls in Dopamine, as Access/DopamineInterface.h declares it.
 # A Dopamine release without one of these names is refused instead of failing on the device.
 INTERFACE = ('DOJailbreaker', 'contiguousMappingWorkaroundNeeded', 'applyContiguousMappingWorkaround',
@@ -43,7 +52,7 @@ SCENES = 'UIApplicationSceneManifest'
 # In front of each SSH program in the bundle, like the helper's prefix: signing the app with an
 # Apple ID then leaves the program's own signature and entitlements alone.
 SSH_PREFIX = b'RESIZE-APFS-SSH\n'
-# The bundle resource of each program, and of the public key; App/StorageAccess.swift reads them.
+# The bundle resource of each program, and of the public key; Access/StorageAccess.swift reads them.
 SSH_PAYLOADS = {'sshd': 'ssh-sshd.payload', 'ssh-keygen': 'ssh-keygen.payload'}
 SSH_KEYS = 'ssh-authorized_keys'
 PUBLIC_KEYS = ('id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub')
@@ -193,9 +202,10 @@ def merge(app, payload, ssh=None):
     executable = app / info['CFBundleExecutable']
     data = executable.read_bytes()
     check_interface(data)
-    executable.write_bytes(add_library(data))
+    source, loaded = library(payload)
+    executable.write_bytes(add_library(data, loaded))
     (app / 'Frameworks').mkdir(exist_ok=True)
-    shutil.copyfile(payload / 'ResizeAccess.dylib', app / 'Frameworks/ResizeAccess.dylib')
+    shutil.copyfile(source, app / 'Frameworks' / source.name)
     shutil.copytree(payload / 'Resources', app, dirs_exist_ok=True)
     # Dopamine keeps its launch screen in a language folder, which iOS would prefer to ours.
     launch = ours.get('UILaunchStoryboardName', '') + '.storyboardc'
@@ -208,6 +218,8 @@ def merge(app, payload, ssh=None):
             info[key] = ours[key]
         else:
             info.pop(key, None)
+    # An app's own settings (the Orchard installer's `OrchardSystem`).
+    info.update({key: value for key, value in ours.items() if key.startswith('Orchard')})
     # The icon comes from the loose files: by name it would be the one in Dopamine's image catalog.
     for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
         info.get(key, {}).get('CFBundlePrimaryIcon', {}).pop('CFBundleIconName', None)
@@ -216,10 +228,10 @@ def merge(app, payload, ssh=None):
         (app / name).write_bytes(data)
 
 
-def prepared_ipa(ipa, work, payload, ssh=None):
-    """`work`/ResizeAPFS.ipa: the Dopamine `ipa` with Resize APFS in it, ready to be signed.
+def prepared_ipa(ipa, work, payload, ssh=None, name='ResizeAPFS'):
+    """`work`/`name`.ipa: the Dopamine `ipa` with the app in it, ready to be signed.
     `ssh`: the SSH server's files (ssh_resources), only when the user asked for it."""
     work = pathlib.Path(work)
     app, modes = unpack(ipa, work / 'unpacked')
     merge(app, payload, ssh)
-    return pack(work / 'unpacked', work / 'ResizeAPFS.ipa', modes)
+    return pack(work / 'unpacked', work / (name + '.ipa'), modes)

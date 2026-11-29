@@ -157,7 +157,7 @@ public struct LocalSocketResizeService: ResizeService {
     /// Runs its argument where the helper's socket can be opened, and returns after it.
     public typealias Elevation = @Sendable (() -> Void) -> Void
     /// `elevate`: for an app that only reaches the helper's folder as root and outside its
-    /// sandbox (the app without DFU, App/StorageAccess.swift). Reading the credentials and
+    /// sandbox (the app without DFU, Access/StorageAccess.swift). Reading the credentials and
     /// connecting happen inside it; the open connection is used outside.
     public init(directory: URL = URL(fileURLWithPath: "/var/run/resize-apfs"), elevate: Elevation? = nil) {
         self.directory = directory
