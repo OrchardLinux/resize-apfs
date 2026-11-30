@@ -8,6 +8,15 @@ on:
         description: Package version (private runs retain a draft release)
         required: true
         default: preview
+  workflow_call:  # from publish.yml when VERSION changes on main
+    inputs:
+      version:
+        description: Release tag (vX.Y.Z) to create at this commit
+        type: string
+        required: true
+      from_main:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -25,7 +34,8 @@ jobs:
       release_kind: ${{ steps.plan.outputs.release_kind }}
       attest: ${{ steps.plan.outputs.attest }}
     env:
-      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      VERSION: ${{ inputs.version || github.ref_name }}
+      FROM_MAIN: ${{ inputs.from_main }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -152,18 +162,22 @@ jobs:
           path: out/releases/*
           if-no-files-found: error
           retention-days: 2
-      - name: Retain draft release
+      # Published only here, after every job above succeeded, with all assets
+      # in one call (gh uploads them to a draft and publishes it at the end).
+      - name: Publish release
         if: needs.app.outputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.app.outputs.release_tag }}
           RELEASE_KIND: ${{ needs.app.outputs.release_kind }}
         run: |
-          options=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft
+          options=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
                    --title "Resize APFS $VERSION")
           if [[ "$RELEASE_KIND" == private-preview ]]; then
-            options+=(--prerelease --notes "Private validation build from $GITHUB_SHA. No artifact attestation was generated.")
+            options+=(--draft --prerelease --notes "Private validation build from $GITHUB_SHA. No artifact attestation was generated.")
           else
-            options+=(--verify-tag --generate-notes)
+            # A pushed tag must exist already; from main, this creates it at $GITHUB_SHA.
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then options+=(--verify-tag); fi
+            options+=(--latest --generate-notes)
           fi
           gh release create "$RELEASE_TAG" out/releases/* "${options[@]}"

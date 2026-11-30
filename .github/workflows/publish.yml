@@ -1,0 +1,73 @@
+name: Publish
+# A new version in VERSION releases itself: on every push to main, if its
+# vX.Y.Z tag does not exist yet, the Release workflow builds this commit,
+# tags it and publishes the release. Otherwise nothing runs.
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: VERSION
+          sparse-checkout-cone-mode: false
+      - name: Is VERSION released?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION must be X.Y.Z, not '$version'." >&2
+            exit 1
+          fi
+          tag="v$version"
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref' > "$RUNNER_TEMP/refs.txt"
+          if grep -Fxq "refs/tags/$tag" "$RUNNER_TEMP/refs.txt"; then
+            echo "$tag exists; nothing to release."
+            tag=''
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+  release:
+    needs: version
+    if: needs.version.outputs.tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ needs.version.outputs.tag }}
+      from_main: true
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+  # Fails the run when a release was due but any of its jobs failed, was
+  # cancelled or skipped, or the release is not published.
+  published:
+    needs: [version, release]
+    if: always() && needs.version.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RESULT: ${{ needs.release.result }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - run: |
+          if [[ "$RESULT" != success ]]; then
+            echo "Release $TAG: $RESULT; nothing published." >&2
+            exit 1
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets \
+            --jq '"draft=\(.isDraft) prerelease=\(.isPrerelease) assets=\(.assets | length)"' | tee "$RUNNER_TEMP/release.txt"
+          grep -q '^draft=false prerelease=false assets=[1-9]' "$RUNNER_TEMP/release.txt"

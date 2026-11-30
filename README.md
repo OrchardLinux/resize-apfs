@@ -80,6 +80,12 @@ Open `ResizeAPFS.xcodeproj`, or run `./scripts/run-simulator.sh`. Host tests:
 `./scripts/build-device-ios12.sh` and `./scripts/package-release.sh preview`.
 Details: [Device/README.md](Device/README.md).
 
+Pull requests are checked with the host tests (`Check` workflow). To release, raise
+the version in `VERSION` in a pull request. When it is merged, the `Publish` workflow
+builds that commit, tags it `vX.Y.Z` and publishes the release with all assets, as
+the latest, in about 15 minutes. A push to `main` whose version is already tagged
+releases nothing. A hand-pushed `v*` tag still builds and publishes as before.
+
 ## License
 
 [MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md).
