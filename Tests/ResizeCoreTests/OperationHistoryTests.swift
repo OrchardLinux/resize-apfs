@@ -81,6 +81,22 @@ final class OperationHistoryTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Journal.self, from: Data(contentsOf: journal)).operation.status, .completed)
     }
 
+    func testAnUnknownOutcomeClearsAfterTheDeviceRestarts() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = try DiskFixture(directory: directory.appendingPathComponent("disk"))
+        let state = directory.appendingPathComponent("helper")
+        let op = try operation(.unknown, finished: false, message: "The worker exited without a valid completion record.")
+        try DeviceJournal.write(Journal(operation: op, workerJob: nil, bootIdentity: "an-earlier-boot"),
+                                to: state.appendingPathComponent("operation.json"))
+        let engine = try DeviceEngine(source: fixture.source, directory: state, executable: "/nonexistent")
+        engine.refresh()
+        let snapshot = try engine.snapshot()
+        XCTAssertEqual(snapshot.operation?.status, .stopped)
+        XCTAssertNoThrow(try engine.plan(PlanRequest(revision: snapshot.layout.revision, requestedBytes: fixture.containerBytes,
+                                                     createLinux: true)))
+    }
+
     func testTheHelperStillReportsAnUnfinishedOperationWhoseLayoutChanged() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

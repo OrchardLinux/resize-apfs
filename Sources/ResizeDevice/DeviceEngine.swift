@@ -59,6 +59,12 @@ public final class DeviceEngine: @unchecked Sendable {
                 }
                 inheritedOperation = true
                 try DeviceJournal.write(record!, to: state)
+            } else if record?.operation.status == .unknown {
+                // An outcome left unknown (by this helper or an earlier one) is checked
+                // again like one inherited from a restart: after the device restarts,
+                // fresh metadata decide, so a restart always clears it. Without this a
+                // saved unknown outcome refused every new plan forever, restarts included.
+                inheritedOperation = true
             }
         }
     }
