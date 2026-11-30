@@ -35,6 +35,22 @@ class ReleasePlanTests(unittest.TestCase):
         p = module.plan('workflow_dispatch', 'preview', 'true', 'refs/tags/v0.1.0', '126')
         self.assertEqual(p['release_tag'], 'private-preview-126')
 
+    def test_version_on_main_releases_its_tag(self):
+        p = module.plan('push', 'v0.4.9', 'false', 'refs/heads/main', '127', 'true')
+        self.assertEqual(p['release_tag'], 'v0.4.9')
+        self.assertEqual(p['release_kind'], 'release')
+        self.assertEqual(p['attest'], 'true')
+
+    def test_release_from_main_needs_main_and_a_plain_version(self):
+        for args in [
+            ('push', 'v0.4.9', 'false', 'refs/heads/other', '127', 'true'),
+            ('workflow_dispatch', 'v0.4.9', 'false', 'refs/heads/main', '127', 'true'),
+            ('push', 'preview', 'false', 'refs/heads/main', '127', 'true'),
+            ('push', '0.4.9', 'false', 'refs/heads/main', '127', 'true'),
+        ]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                module.plan(*args)
+
     def test_invalid_inputs_fail_before_building(self):
         for args in [
             ('push', 'preview', 'true', 'refs/heads/main', '123'),

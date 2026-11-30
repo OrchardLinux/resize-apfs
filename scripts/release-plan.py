@@ -4,14 +4,20 @@ import os
 import re
 
 
-def plan(event, version, private, ref, run_id):
+def plan(event, version, private, ref, run_id, from_main=''):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', version):
         raise ValueError('Invalid release version.')
     if private not in {'true', 'false'}:
         raise ValueError('Repository visibility must be specified.')
     tag = ''
     kind = 'none'
-    if event == 'push' and ref == 'refs/tags/' + version and version.startswith('v'):
+    if from_main == 'true':
+        # Publish workflow: VERSION changed on main; the release creates the tag.
+        if event != 'push' or ref != 'refs/heads/main' or not re.fullmatch(r'v\d+\.\d+\.\d+', version):
+            raise ValueError('Only a vX.Y.Z version pushed to main may release from main.')
+        tag = version
+        kind = 'private-preview' if private == 'true' else 'release'
+    elif event == 'push' and ref == 'refs/tags/' + version and version.startswith('v'):
         tag = version
         kind = 'private-preview' if private == 'true' else 'release'
     elif event == 'workflow_dispatch':
@@ -30,7 +36,7 @@ if __name__ == '__main__':
     try:
         result = plan(os.environ.get('GITHUB_EVENT_NAME', ''), os.environ.get('VERSION', ''),
                       os.environ.get('REPOSITORY_PRIVATE', ''), os.environ.get('GITHUB_REF', ''),
-                      os.environ.get('GITHUB_RUN_ID', ''))
+                      os.environ.get('GITHUB_RUN_ID', ''), os.environ.get('FROM_MAIN', ''))
     except ValueError as error:
         raise SystemExit(str(error))
     output = ''.join(f'{key}={value}\n' for key, value in result.items())
