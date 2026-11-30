@@ -85,14 +85,35 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(path.is_relative_to(self.root / 'cache'))
 
     def test_palera1n_pins_match_the_graphical_installer(self):
-        candidates = [p / 'orchard2/crates/flow/src/assets.rs' for p in ROOT.parents]
+        candidates = [p / 'tools/crates/flow/src/assets.rs' for p in ROOT.parents]
         assets = next((c for c in candidates if c.is_file()), None)
         if assets is None:
-            self.skipTest('orchard2 is not checked out next to resize-apfs')
+            self.skipTest('OrchardLinux/tools is not checked out next to resize-apfs')
         text = assets.read_text()
         for key, pin in tools.PINS.items():
             if key[0] == 'palera1n':
                 self.assertIn(pin['sha256'], text)
+
+
+class CacheRootTests(unittest.TestCase):
+    def root_in(self, base, platform='linux'):
+        environ = {'XDG_CACHE_HOME': str(base)}
+        with mock.patch.dict(os.environ, environ), mock.patch.object(tools.sys, 'platform', platform):
+            os.environ.pop('ORCHARD_CACHE', None)
+            return tools.cache_root()
+
+    def test_the_cache_is_orchards_and_an_old_one_is_used_until_it_moves(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = pathlib.Path(temporary)
+            self.assertEqual(self.root_in(base), base / 'orchard')
+            (base / 'orchard2').mkdir()
+            self.assertEqual(self.root_in(base), base / 'orchard2')
+            (base / 'orchard').mkdir()
+            self.assertEqual(self.root_in(base), base / 'orchard')
+
+    def test_on_macos_the_cache_is_under_library_caches(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(pathlib.Path, 'home', return_value=pathlib.Path(temporary)):
+            self.assertEqual(self.root_in(pathlib.Path(temporary), 'darwin'), pathlib.Path(temporary) / 'Library/Caches/orchard')
 
 
 class VersionChoiceTests(unittest.TestCase):

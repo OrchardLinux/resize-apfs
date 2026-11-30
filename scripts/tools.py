@@ -1,7 +1,8 @@
 """The pinned palera1n, checkra1n and Dopamine, downloaded once into the shared Orchard cache.
 
-The cache is the graphical installer's (orchard2): `~/Library/Caches/orchard2` on macOS,
-`$XDG_CACHE_HOME/orchard2` or `~/.cache/orchard2` elsewhere. A release file is stored as
+The cache is the graphical installer's (orchard): `~/Library/Caches/orchard` on macOS,
+`$XDG_CACHE_HOME/orchard` or `~/.cache/orchard` elsewhere, or the one there under its old
+name `orchard2` until a newer orchard has moved it. A release file is stored as
 `files/sha256-<hash>`, exactly as the installer names it, so a file either one downloaded is
 not downloaded again. Unpacked executables live under `tools/`. Every file is checked against
 its pinned size and SHA-256 before it is used; nothing unverified is ever run.
@@ -25,7 +26,7 @@ CHECKRA1N_RELEASE = 'https://assets.checkra.in/downloads'
 DOPAMINE_RELEASE = 'https://github.com/opa334/Dopamine/releases/download/3.0.13'
 XTOOL_RELEASE = 'https://github.com/xtool-org/xtool/releases/download/2.0.0-beta.2'
 
-# Kept identical to orchard2's crates/flow/src/assets.rs PALERA1N_PINS (v3.0.0-beta.4).
+# Kept identical to OrchardLinux/tools' crates/flow/src/assets.rs PALERA1N_PINS (v3.0.0-beta.4).
 # (tool, os, arch) -> pin. `member` is the executable inside the package. `bundle` keeps the
 # whole macOS app, because checkra1n loads a library from next to its executable.
 PINS = {
@@ -123,9 +124,14 @@ def cache_root():
         return pathlib.Path(os.environ['ORCHARD_CACHE'])
     home = pathlib.Path.home()
     if sys.platform == 'darwin':
-        return home / 'Library/Caches/orchard2'
-    xdg = os.environ.get('XDG_CACHE_HOME')
-    return (pathlib.Path(xdg) if xdg and os.path.isabs(xdg) else home / '.cache') / 'orchard2'
+        base = home / 'Library/Caches'
+    else:
+        xdg = os.environ.get('XDG_CACHE_HOME')
+        base = pathlib.Path(xdg) if xdg and os.path.isabs(xdg) else home / '.cache'
+    # An orchard from before the rename keeps its cache under the old name.
+    if not (base / 'orchard').exists() and (base / 'orchard2').is_dir():
+        return base / 'orchard2'
+    return base / 'orchard'
 
 
 def sha256_file(path):
@@ -226,7 +232,7 @@ def provide(tool, root=None, fetch=None):
         return package_path(pin, root, fetch)
     tools = root / 'tools'
     tools.mkdir(parents=True, exist_ok=True)
-    key = pin['sha256'][:16]  # orchard2 names its unpacked palera1n the same way
+    key = pin['sha256'][:16]  # orchard names its unpacked palera1n the same way
     if pin.get('bundle'):
         bundle = tools / f'{tool}-{key}.app'
         executable = bundle / pin['member'].split('/', 1)[1]
