@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   app:
-    runs-on: macos-15
+    runs-on: macos-15-intel  # GitHub is short of arm64 Mac runners; jobs there are dropped after 15 min in the queue
     timeout-minutes: 25
     permissions:
       contents: write
