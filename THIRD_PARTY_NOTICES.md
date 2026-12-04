@@ -20,6 +20,34 @@ from its own release page, not included in our release ZIP; its license and thos
 components stay in the app bundle as its authors ship them.
 https://github.com/opa334/Dopamine
 
+Without DFU on iOS 12 and 13, the app the user installs is the official Amethyst release
+(https://github.com/staturnzz/amethyst) with Resize APFS added on the user's computer. The
+release is downloaded from Amethyst's own release page, except its executable: our release ZIP
+contains that executable compiled, unchanged, from Amethyst's source at the v1.1 tag
+(`out/device-ios12/access/host/Amethyst`), under Amethyst's license:
+
+MIT License
+
+Copyright (c) 2026 staturnz
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 Linux host image tools use `libdmg-hfsplus` under GPL-3.0:
 https://github.com/planetbeing/libdmg-hfsplus
 

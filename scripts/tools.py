@@ -1,4 +1,4 @@
-"""The pinned palera1n, checkra1n and Dopamine, downloaded once into the shared Orchard cache.
+"""The pinned palera1n, checkra1n, Dopamine and Amethyst, downloaded once into the shared Orchard cache.
 
 The cache is the graphical installer's (orchard): `~/Library/Caches/orchard` on macOS,
 `$XDG_CACHE_HOME/orchard` or `~/.cache/orchard` elsewhere, or the one there under its old
@@ -24,6 +24,7 @@ from image_format import require
 PALERA1N_RELEASE = 'https://github.com/palera1n/palera1n/releases/download/v3.0.0-beta.4'
 CHECKRA1N_RELEASE = 'https://assets.checkra.in/downloads'
 DOPAMINE_RELEASE = 'https://github.com/opa334/Dopamine/releases/download/3.0.13'
+AMETHYST_RELEASE = 'https://github.com/staturnzz/amethyst/releases/download/v1.1'
 XTOOL_RELEASE = 'https://github.com/xtool-org/xtool/releases/download/2.0.0-beta.2'
 
 # Kept identical to OrchardLinux/tools' crates/flow/src/assets.rs PALERA1N_PINS (v3.0.0-beta.4).
@@ -71,6 +72,20 @@ DOPAMINE = dict(url=DOPAMINE_RELEASE + '/Dopamine.ipa', size=55_422_988,
 for _system in ('macos', 'linux'):
     for _arch in ('arm64', 'x86_64'):
         PINS[('dopamine', _system, _arch)] = DOPAMINE
+# Amethyst 1.1, the route without DFU on iOS 12 and 13: the official release's files serve as
+# they are, except its executable, which is stripped and so has no names to call. The release
+# build compiles that executable from the same tag's source, unchanged and unstripped
+# (build-amethyst.sh, AMETHYST_SOURCE), and embed.py puts it in place of the official one.
+# Changing this pin: docs/updating-amethyst.md.
+AMETHYST = dict(url=AMETHYST_RELEASE + '/Amethyst.ipa', size=115_881_245,
+                sha256='65fad9542e3d73246d602b7ee259055928978650f4e93b8f93a513da8266f3b4', package='file',
+                member=None, executable_sha256=None)
+for _system in ('macos', 'linux'):
+    for _arch in ('arm64', 'x86_64'):
+        PINS[('amethyst', _system, _arch)] = AMETHYST
+# The commit of Amethyst's v1.1 tag, whose source build-amethyst.sh compiles.
+AMETHYST_SOURCE = dict(repository='https://github.com/staturnzz/amethyst.git',
+                       commit='61ce86d7d3f00e5395f4d42bebda0e5dce04946a')
 # xtool 2.0.0-beta.2 signs the app with the user's Apple ID and installs it (sideload.py).
 # The beta, not 1.24.0: it has the anisette crash fix (#422) and the provisioning-profile
 # conflict fix (#430) that re-signing every 7 days runs into; its Apple login already
@@ -109,7 +124,8 @@ SSH = {
         executable_sha256='59953f9ce6c92918c78200e72ba24308228cb1d58c083f5a7a4eda9ff8609608'),
 }
 
-OVERRIDES = {'palera1n': 'PALERA1N', 'checkra1n': 'CHECKRA1N', 'dopamine': 'DOPAMINE', 'xtool': 'XTOOL'}
+OVERRIDES = {'palera1n': 'PALERA1N', 'checkra1n': 'CHECKRA1N', 'dopamine': 'DOPAMINE', 'amethyst': 'AMETHYST',
+             'xtool': 'XTOOL'}
 
 
 def host():
@@ -216,9 +232,9 @@ def unpack(package, pin, destination):
 
 
 def provide(tool, root=None, fetch=None):
-    """The path of the pinned tool's executable, ready to run; for Dopamine, its verified IPA.
+    """The path of the pinned tool's executable, ready to run; for Dopamine and Amethyst, the verified IPA.
 
-    `PALERA1N` / `CHECKRA1N` / `DOPAMINE` point to a developer's own build instead and skip the download.
+    `PALERA1N` / `CHECKRA1N` / `DOPAMINE` / `AMETHYST` point to a developer's own build instead and skip the download.
     """
     override = os.environ.get(OVERRIDES[tool]) if tool in OVERRIDES else None
     if override:

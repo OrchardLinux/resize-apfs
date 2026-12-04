@@ -248,9 +248,13 @@ struct Pages {
     }
 
     /// Some devices restart their screen once before access; nothing can open the app again
-    /// then, and Dopamine holds what that restart was for only about 20 seconds.
+    /// then, and Dopamine holds what that restart was for only about 20 seconds. Amethyst's
+    /// first run restarts the whole device instead, and the app is opened again by hand.
     private func reopenNotice() -> UIView {
-        WarningBox(m, icon: .timer, title: "If Resize APFS doesn’t open again by itself, reopen it within 20 seconds.", paragraphs: [])
+        if model.access?.restartsDevice == true {
+            return WarningBox(m, icon: .timer, title: "Your \(UIDevice.current.model) restarts once. Open Resize APFS again when it’s back.", paragraphs: [])
+        }
+        return WarningBox(m, icon: .timer, title: "If Resize APFS doesn’t open again by itself, reopen it within 20 seconds.", paragraphs: [])
     }
 
     private func accessFailed() -> [UIView] {

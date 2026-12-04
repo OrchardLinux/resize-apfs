@@ -194,6 +194,41 @@ scene even without a scene configuration; the Resize APFS window joins that scen
 **Moving to a newer Dopamine:** [docs/updating-dopamine.md](../docs/updating-dopamine.md) has
 the steps, what we depend on and what to do when something changed.
 
+### Amethyst (iOS 12 and 13)
+
+On iOS 12.2 to 13.7 the app is the official [Amethyst](https://github.com/staturnzz/amethyst)
+release (1.1, pinned in `scripts/tools.py` like Dopamine) with Resize APFS in it, installed the
+same way (`scripts/amethyst_route.py`; xtool always signs, as Xcode builds nothing for iOS 12
+and 13). The differences:
+
+- **The executable is built from source.** The released one is stripped, so the functions the
+  bridge calls have no names. `scripts/build-amethyst.sh` compiles Amethyst's source at the
+  pinned commit (`AMETHYST_SOURCE`), unchanged, with clang for iOS 12.0 (current Xcode refuses
+  the project's deployment target), and checks the names are exported. It goes into
+  `out/device-ios12/access/host/Amethyst`; `embed.py` puts it in place of the official one and
+  refuses a stripped executable. Every other file is the official release's.
+- **The interface** is `Access/AmethystInterface.h` and `Access/AmethystBridge.m`: five
+  functions and two objects, looked up by name; `embed.py` and a test keep the names the same.
+  Amethyst's app delegate always makes its window; the bridge hides it and Resize APFS's window
+  takes its place. Amethyst's first-run question (install Sileo and Zebra) is answered no and
+  closed by the bridge.
+- **The helper goes in before the screen restart.** Amethyst's run ends with a userspace
+  reboot itself; right before it, it posts `fade` on its own thread with root, and the bridge
+  installs the helper then. Amethyst is rootful: the helper and its launch daemon go to
+  `/usr/libexec` and `/Library/LaunchDaemons` (`StorageAccess.Configuration.rooted(at:)`,
+  asked from the bridge's `jailbreakRoot`), and the SSH server for developers is not offered.
+- **The first run restarts the device.** While iOS runs from its system snapshot, Amethyst
+  renames it to orig-fs and needs a full restart (`JB_ERROR_REMOUNT_REBOOT`); the bridge
+  restarts the device as Amethyst's screen would. The page says so beforehand
+  (`needsDeviceRestart`: `/` mounted from a snapshot), the attempt is noted as `rebooting`, and
+  opened again the app starts from its first page. Afterwards iOS runs from the live volume,
+  so the app's existing "Remove snapshot" frees orig-fs before a shrink (Amethyst's own
+  restore-rootfs needs orig-fs and stops working then).
+- **iOS 12.2 and later only:** the library needs the Swift runtime that iOS 12.0 and 12.1 lack,
+  and Amethyst's executable brings none. The checkra1n route covers those versions.
+
+Moving to a newer Amethyst: [docs/updating-amethyst.md](../docs/updating-amethyst.md).
+
 ### On the device
 
 `Access/StorageAccess.swift` runs when the app opens:

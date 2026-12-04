@@ -22,6 +22,7 @@ open Terminal in the `ResizeAPFS-v…` folder. Then pick the method for your dev
 | **DFU** (checkra1n) | A7 to A11 | 12 to 14 |
 | **Dopamine**, no DFU | A8 to A13 | 15.0 to 18.7.1, 26.0 to 26.0.1 |
 | | A14 and later | 15.0 to 17.3.1 |
+| **Amethyst**, no DFU | every device | 12.2 to 13.7 |
 
 ### Via DFU (checkra1n / palera1n)
 
@@ -52,6 +53,28 @@ just open Resize APFS again. A free Apple ID signs the app for 7 days; run step 
 again when it stops opening.
 
 Storage access comes from [Dopamine](https://github.com/opa334/Dopamine), which the
+app carries inside.
+
+### Via Amethyst
+
+For iOS 12.2 to 13.7, the iPhone 5s, iPad Air and iPad mini 2 and 3 included.
+
+1. Connect the device, unlock it and trust the computer.
+2. Run `./resize-apfs boot --amethyst`.
+3. Sign in with your Apple ID when asked; it goes only to Apple. Resize APFS is
+   installed on the device.
+4. Trust your Apple ID on the device: **Settings > General > Profiles & Device
+   Management**.
+5. Open Resize APFS and tap **Continue**. The first time, the device restarts once:
+   open Resize APFS again when it is back and tap **Continue** again. Then the screen
+   restarts; unlock the device when it comes back, and Resize APFS opens again and
+   shows your storage.
+
+Before a shrink, Resize APFS offers to remove the `orig-fs` snapshot made in step 5:
+iOS can't shrink while it is there. A free Apple ID signs the app for 7 days; run step
+2 again when it stops opening.
+
+Storage access comes from [Amethyst](https://github.com/staturnzz/amethyst), which the
 app carries inside.
 
 ### In the app
