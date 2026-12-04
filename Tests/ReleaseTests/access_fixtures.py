@@ -50,3 +50,32 @@ def make_payload(folder):
         'UIAppFonts': ['Fonts/Mono.ttf'], 'CFBundleIdentifier': 'org.orchardlinux.resize-apfs', 'OrchardSystem': 'Omarchy A',
         'CFBundleIcons': {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60'], 'CFBundleIconName': 'AppIcon'}}}))
     return folder
+
+
+def amethyst_executable(stripped=False, room=256):
+    """Amethyst's executable as scripts/build-amethyst.sh builds it (its functions and globals
+    exported, so named with a leading underscore), or as the official release has it: stripped."""
+    symbols = () if stripped else tuple('_' + name for name in embed.AMETHYST_SYMBOLS)
+    return macho(symbols + embed.AMETHYST_NAMES, room)
+
+
+def make_amethyst_ipa(path):
+    info = {'CFBundleExecutable': 'Amethyst', 'CFBundleIdentifier': embed.AMETHYST, 'CFBundleDisplayName': 'Amethyst',
+            'MinimumOSVersion': '12.0'}
+    with zipfile.ZipFile(path, 'w') as archive:
+        member = zipfile.ZipInfo('Payload/Amethyst.app/Amethyst')
+        member.external_attr = 0o755 << 16
+        archive.writestr(member, amethyst_executable(stripped=True))
+        archive.writestr('Payload/Amethyst.app/Info.plist', plistlib.dumps(info))
+        archive.writestr('Payload/Amethyst.app/Base.lproj/LaunchScreen.storyboardc/Info.plist', b'theirs')
+        archive.writestr('Payload/Amethyst.app/basebins.tar', b'basebins')
+        archive.writestr('Payload/Amethyst.app/bootstrap-1600.tar.lzfse', b'bootstrap')
+    return path
+
+
+def make_amethyst_payload(folder):
+    """The payload for iOS 12 and 13 (out/device-ios12/access), with the executable built from source."""
+    folder = make_payload(folder)
+    (folder / embed.HOST).mkdir()
+    (folder / embed.HOST / 'Amethyst').write_bytes(amethyst_executable())
+    return folder

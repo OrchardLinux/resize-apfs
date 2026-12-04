@@ -134,7 +134,7 @@ class VersionChoiceTests(unittest.TestCase):
             launcher.route(11)
         with self.assertRaises(ValueError):
             launcher.route(14, dopamine=True)
-        with mock.patch('builtins.input', return_value='4'), mock.patch('sys.stdout', io.StringIO()), self.assertRaises(ValueError):
+        with mock.patch('builtins.input', return_value='5'), mock.patch('sys.stdout', io.StringIO()), self.assertRaises(ValueError):
             launcher.route(None)
 
 

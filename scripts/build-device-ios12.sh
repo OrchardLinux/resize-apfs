@@ -1,6 +1,7 @@
 #!/bin/bash
 # The iOS 12-14 payload for scripts/checkra1n_route.py: out/device-ios12/ResizeAPFS.app
-# and out/device-ios12/resize-helper. Current Xcode only accepts iOS 15+ deployment
+# and out/device-ios12/resize-helper; and out/device-ios12/access, the app without DFU on
+# iOS 12 and 13 for scripts/amethyst_route.py. Current Xcode only accepts iOS 15+ deployment
 # targets, so everything is compiled with swiftc/clang for arm64-apple-ios12.0, which
 # also makes the compiler reject any API newer than iOS 12.
 #
@@ -95,6 +96,35 @@ for binary in "$app/ResizeAPFS" "$out/resize-helper"; do
   minos=$(xcrun vtool -show-build "$binary" | awk '/minos/ {print $2}')
   [[ "$minos" == 12.0 ]] || { echo "$binary is built for iOS $minos, not 12.0." >&2; exit 1; }
 done
+# The app without DFU on iOS 12 and 13 (scripts/embed.py puts this into the pinned Amethyst app
+# on the user's computer): the interface as a library, the resources it needs, the helper, and
+# Amethyst's executable built from its source (scripts/build-amethyst.sh). The library needs
+# Swift in iOS (12.2 and later): it is loaded by Amethyst's executable, which brings no runtime.
+access="$out/access"
+mkdir -p "$access/Resources" "$access/host"
+xcrun --sdk iphoneos clang -target "$target" -isysroot "$sdk" -Os -fobjc-arc -fmodules \
+  -c Access/AmethystBridge.m -o "$build/AmethystBridge.o"
+# AppDelegate.swift is the other start of the app (its own executable); here Amethyst's runs.
+swiftc -parse-as-library -emit-library -module-name ResizeAccess -I "$build" -L "$build" -lResizeCore \
+  $(ls App/*.swift | grep -v '^App/AppDelegate.swift$') Access/StorageAccess.swift "$build/AmethystBridge.o" \
+  -Xlinker -install_name -Xlinker @executable_path/Frameworks/ResizeAccess.dylib \
+  -o "$access/ResizeAccess.dylib"
+first=$(xcrun otool -l "$access/ResizeAccess.dylib" | awk '/cmd LC_RPATH/ {getline; getline; print $2; exit}')
+[[ "$first" == /usr/lib/swift ]] || { echo "ResizeAccess.dylib must search /usr/lib/swift first, not $first." >&2; exit 1; }
+xcrun --sdk iphoneos strip -x "$access/ResizeAccess.dylib"
+codesign --force --sign - --timestamp=none "$access/ResizeAccess.dylib"
+cp "$app/Info.plist" "$access/Info.plist"
+for resource in "$app"/*; do
+  case "$(basename "$resource")" in
+    # Assets.car holds only the icon, which also ships as loose files; Amethyst's stays in place.
+    ResizeAPFS|Info.plist|PkgInfo|_CodeSignature|Frameworks|Assets.car) ;;
+    *) ditto "$resource" "$access/Resources/$(basename "$resource")" ;;
+  esac
+done
+# Behind a prefix, so signing the app with an Apple ID leaves the helper's own signature alone.
+{ printf 'RESIZE-APFS-HELPER\n'; cat "$out/resize-helper"; } > "$access/Resources/resize-helper.payload"
+bash scripts/build-amethyst.sh "$access/host/Amethyst"
+
 python3 - <<'PY'
 import hashlib,json,pathlib
 root=pathlib.Path('out/device-ios12')

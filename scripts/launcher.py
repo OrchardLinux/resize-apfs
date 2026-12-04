@@ -38,31 +38,39 @@ def made_by(overlay, info):
         return False
 
 
-def route(given, dopamine=False):
-    """'palera1n', 'checkra1n' or 'dopamine': --dopamine, --ios, or the user's answer."""
+def route(given, dopamine=False, amethyst=False):
+    """'palera1n', 'checkra1n', 'dopamine' or 'amethyst': --dopamine, --amethyst, --ios, or the
+    user's answer."""
+    require(not (dopamine and amethyst), 'Choose one of --dopamine and --amethyst.')
     if dopamine:
         require(given is None or given >= 15, 'The Dopamine route needs iOS/iPadOS 15 or later.')
         return 'dopamine'
+    if amethyst:
+        require(given is None or given in (12, 13), 'The Amethyst route needs iOS/iPadOS 12.2 to 13.7.')
+        return 'amethyst'
     if given is None:
         print('iOS/iPadOS version on the device (Settings > General > About):\n'
               '  1) 15 or later\n'
               '  2) 12, 13 or 14\n'
-              '  3) 15 or later, without DFU: Dopamine (also iPhone XS, XR, 11 and other A12/A13 devices)')
+              '  3) 15 or later, without DFU: Dopamine (also iPhone XS, XR, 11 and other A12/A13 devices)\n'
+              '  4) 12.2 to 13.7, without DFU: Amethyst (also iPhone 5s, iPad Air, iPad mini 2 and 3)')
         answer = input('> ').strip()
-        require(answer in ('1', '2', '3'), 'Please answer 1, 2 or 3.')
-        return {'1': 'palera1n', '2': 'checkra1n', '3': 'dopamine'}[answer]
+        require(answer in ('1', '2', '3', '4'), 'Please answer 1, 2, 3 or 4.')
+        return {'1': 'palera1n', '2': 'checkra1n', '3': 'dopamine', '4': 'amethyst'}[answer]
     require(given >= 12, 'Resize APFS needs iOS/iPadOS 12 or later.')
     return 'palera1n' if given >= 15 else 'checkra1n'
 
 
 def main():
     parser = argparse.ArgumentParser(description='Prepare and boot Resize APFS: palera1n for iOS 15+, checkra1n for iOS 12-14, '
-                                     'Dopamine for iOS 15+ without DFU.')
+                                     'Dopamine for iOS 15+ and Amethyst for iOS 12.2-13.7 without DFU.')
     parser.add_argument('action', choices=['prepare', 'boot'])
     parser.add_argument('--ios', type=int, metavar='VERSION',
                         help='the installed iOS major version (e.g. 15 or 12); skips the question')
     parser.add_argument('--dopamine', action='store_true',
                         help='use Dopamine instead of DFU: the app installed with your Apple ID (iOS 15 or later); skips the question')
+    parser.add_argument('--amethyst', action='store_true',
+                        help='use Amethyst instead of DFU: the app installed with your Apple ID (iOS 12.2 to 13.7); skips the question')
     parser.add_argument('--ssh', action='store_true',
                         help='for developers, with Dopamine: also install an SSH server for root, reachable over USB '
                              'only and only with your SSH public key (~/.ssh/id_ed25519.pub)')
@@ -70,7 +78,7 @@ def main():
     require(sys.version_info >= (3, 9), 'Python 3.9 or later is required.')
     require(sys.platform == 'darwin' or sys.platform.startswith('linux'), 'Use Linux or macOS to prepare the overlay.')
     payload = verify_package()
-    chosen = route(args.ios, args.dopamine)
+    chosen = route(args.ios, args.dopamine, args.amethyst)
     require(not args.ssh or chosen == 'dopamine', '--ssh is for the route without DFU (--dopamine).')
     if chosen == 'dopamine':
         import dopamine_route
@@ -80,6 +88,12 @@ def main():
         ipa = pinned.provide('dopamine')
         if args.action == 'boot':
             dopamine_route.run(ipa, ssh=ssh)
+        return
+    if chosen == 'amethyst':
+        import amethyst_route
+        ipa = pinned.provide('amethyst')
+        if args.action == 'boot':
+            amethyst_route.run(ipa)
         return
     if chosen == 'checkra1n':
         import checkra1n_route

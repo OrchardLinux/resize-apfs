@@ -1,5 +1,11 @@
-"""An app inside the pinned Dopamine app: one app for the route without DFU. Resize APFS
-here; the Orchard installer (tools repository) uses this file from a checkout of this one.
+"""An app inside the pinned Dopamine app (iOS 15 and later) or the pinned Amethyst app (iOS 12
+and 13): one app for the route without DFU. Resize APFS here; the Orchard installer (tools
+repository) uses this file from a checkout of this one.
+
+Amethyst is handled as Dopamine is below, with one difference: its released executable is
+stripped, so the payload brings the same executable built from Amethyst's source at the pinned
+tag (`host/Amethyst`, scripts/build-amethyst.sh), which takes the official one's place. Its
+interface is Access/AmethystInterface.h, its bridge Access/AmethystBridge.m.
 
 The official Dopamine release (tools.py pins it by size and SHA-256) stays as it is, except:
 
@@ -42,6 +48,15 @@ INTERFACE = ('DOJailbreaker', 'contiguousMappingWorkaroundNeeded', 'applyContigu
              'DOPreferenceManager', 'setPreferenceValue:forKey:')
 # Dopamine's own setting that keeps its logo off the screen restart (Access/AccessBridge.m sets it).
 SETTING = 'bootlogoEnabled'
+# What Access/AmethystBridge.m looks up in Amethyst, as Access/AmethystInterface.h declares it:
+# the exported functions and globals, then the names of the objects' properties and methods.
+AMETHYST = 'com.staturnz.amethyst'
+AMETHYST_SYMBOLS = ('run_jailbreak', 'jbserver_heartbeat', 'jbserver_post_jailbreak', 'run_jbutil', 'amethyst',
+                    'mainController')
+AMETHYST_NAMES = ('exploit', 'generator', 'installAlert', 'installSileo', 'installZebra', 'setSwitchValue:',
+                  'isOpen', 'closeAlert', 'fade')
+# The payload's folder with the host app's executable, where one replaces the official one.
+HOST = 'host'
 # Taken from the Resize APFS Info.plist; a key it lacks is removed.
 INFO_KEYS = ('CFBundleDisplayName', 'CFBundleName', 'CFBundleShortVersionString', 'CFBundleVersion',
              'CFBundleIcons', 'CFBundleIcons~ipad', 'CFBundleIconFiles', 'UILaunchStoryboardName', 'UIAppFonts',
@@ -75,6 +90,15 @@ def check_interface(executable):
     require(not missing, 'This Dopamine release does not fit this Resize APFS: it has no ' + ', '.join(missing) + '.')
 
 
+def check_amethyst(executable):
+    """Refuse an Amethyst executable that lacks something Resize APFS calls: one stripped (as
+    the official release's is) has none of the functions."""
+    missing = [name for name in AMETHYST_SYMBOLS if b'_' + name.encode() + b'\0' not in executable]
+    missing += [name for name in AMETHYST_NAMES if name.encode() + b'\0' not in executable]
+    require(not missing, "This Amethyst executable does not fit this Resize APFS: it has no " + ', '.join(missing) +
+            '. Use the one built from its source (scripts/build-amethyst.sh), not the official stripped one.')
+
+
 def load_command(path):
     name = path.encode() + b'\0'
     name += b'\0' * (-(24 + len(name)) % 8)
@@ -86,12 +110,12 @@ def add_to_slice(data, path):
     """A 64-bit Mach-O with `path` added to the libraries it loads, in the unused space
     between its load commands and its first section. Its size and offsets stay the same."""
     magic, _, _, _, count, size, _, _ = struct.unpack_from('<IiiIIIII', data)
-    require(magic == MH_MAGIC_64, 'The Dopamine executable is not a 64-bit program.')
+    require(magic == MH_MAGIC_64, 'The app\'s executable is not a 64-bit program.')
     first_section = len(data)
     offset = HEADER
     for _ in range(count):
         command, length = struct.unpack_from('<II', data, offset)
-        require(length >= 8 and offset + length <= HEADER + size, 'The Dopamine executable has damaged load commands.')
+        require(length >= 8 and offset + length <= HEADER + size, 'The app\'s executable has damaged load commands.')
         if command == LC_LOAD_DYLIB:
             start = offset + struct.unpack_from('<I', data, offset + 8)[0]
             if data[start:offset + length].split(b'\0', 1)[0] == path.encode():
@@ -106,7 +130,7 @@ def add_to_slice(data, path):
     added = load_command(path)
     end = HEADER + size
     require(end + len(added) <= first_section and not any(data[end:end + len(added)]),
-            'The Dopamine executable has no room for another library.')
+            'The app\'s executable has no room for another library.')
     return (data[:16] + struct.pack('<II', count + 1, size + len(added)) + data[24:end] + added +
             data[end + len(added):])
 
@@ -168,11 +192,11 @@ def unpack(ipa, folder):
     folder = pathlib.Path(folder)
     with zipfile.ZipFile(ipa) as archive:
         for info in archive.infolist():
-            require((folder / info.filename).resolve().is_relative_to(folder.resolve()), 'Unsafe path in the Dopamine IPA.')
+            require((folder / info.filename).resolve().is_relative_to(folder.resolve()), 'Unsafe path in the IPA.')
         archive.extractall(folder)
         modes = {info.filename: info.external_attr >> 16 for info in archive.infolist()}
     apps = list((folder / 'Payload').glob('*.app'))
-    require(len(apps) == 1, 'The Dopamine IPA does not hold exactly one app.')
+    require(len(apps) == 1, 'The IPA does not hold exactly one app.')
     return apps[0], modes
 
 
@@ -194,14 +218,24 @@ def pack(folder, output, modes):
 
 
 def merge(app, payload, ssh=None):
-    """Put Resize APFS (`payload`: out/device/access) into the unpacked Dopamine `app`, and
-    the SSH server's files (`ssh`: ssh_resources) when given."""
+    """Put Resize APFS (`payload`: out/device/access, or out/device-ios12/access for Amethyst)
+    into the unpacked Dopamine or Amethyst `app`, and the SSH server's files (`ssh`:
+    ssh_resources) when given."""
     app, payload = pathlib.Path(app), pathlib.Path(payload)
     info = plistlib.loads((app / 'Info.plist').read_bytes())
     ours = plistlib.loads((payload / 'Info.plist').read_bytes())
     executable = app / info['CFBundleExecutable']
-    data = executable.read_bytes()
-    check_interface(data)
+    if info.get('CFBundleIdentifier') == AMETHYST:
+        built = payload / HOST / info['CFBundleExecutable']
+        require(built.is_file(), 'This payload has no Amethyst executable built from source (host/Amethyst): '
+                                 'Amethyst needs the payload for iOS 12 and 13 (out/device-ios12/access).')
+        require(not ssh, 'The SSH server is only for the Dopamine route.')
+        data = built.read_bytes()
+        check_amethyst(data)
+    else:
+        require(not (payload / HOST).exists(), 'This payload is for Amethyst (iOS 12 and 13), not Dopamine.')
+        data = executable.read_bytes()
+        check_interface(data)
     source, loaded = library(payload)
     executable.write_bytes(add_library(data, loaded))
     (app / 'Frameworks').mkdir(exist_ok=True)

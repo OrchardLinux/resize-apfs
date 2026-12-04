@@ -1,5 +1,6 @@
-// Shared by every app that is installed without DFU inside the Dopamine app: Resize APFS
-// here, the Orchard installer in the tools repository (which compiles this file and
+// Shared by every app that is installed without DFU inside the Dopamine app (iOS 15 and
+// later, Access/AccessBridge.m) or the Amethyst app (iOS 12 and 13, Access/AmethystBridge.m):
+// Resize APFS here, the Orchard installer in the tools repository (which compiles this file and
 // AccessBridge.m from a checkout of this one). Each app brings a Configuration and its own
 // pages and start (`RAFEmbeddedApp`, App/EmbeddedApp.swift here).
 import UIKit
@@ -12,6 +13,12 @@ import UIKit
     func obtain(_ prepare: @escaping () -> Void) -> String?
     func finish()
     func privileged(_ block: () -> Void)
+    /// The device itself restarts once while access is obtained (Amethyst's first run). An
+    /// optional method: Dopamine's bridge, and an older copy of another app's, lack it.
+    @objc optional func needsDeviceRestart() -> Bool
+    /// Where the jailbreak keeps its files: "" for the root of the system (Amethyst). Without
+    /// it, /var/jb (Dopamine).
+    @objc optional func jailbreakRoot() -> String
 }
 
 /// Storage access for an app installed without DFU: the app obtains it once the user has
@@ -26,7 +33,7 @@ final class StorageAccess: @unchecked Sendable {
         var state: String
         /// The helper's folder on the data partition: its log and, in `run`, its socket.
         var folder: String
-        /// The launch daemon's label; its file is this name in Dopamine's LaunchDaemons.
+        /// The launch daemon's label; its file is this name in the jailbreak's LaunchDaemons.
         var label: String
         /// What the app brings in its bundle (`resource`.payload) and where each goes. The
         /// first is the helper. Inside the jailbreak root: iOS 15 and later lets launchd start
@@ -43,9 +50,25 @@ final class StorageAccess: @unchecked Sendable {
         /// `--ssh`) when asked to, and removes it again when it does not. An app that never
         /// carries it leaves another app's server alone.
         var ssh = false
+        /// The jailbreak's own root, which `payloads` and `leftovers` name: /var/jb unless the
+        /// bridge says otherwise (`rooted(at:)`).
+        var root = "/var/jb"
 
         var helper: String { payloads[0].path }
-        var daemon: String { "/var/jb/Library/LaunchDaemons/\(label).plist" }
+        var daemon: String { "\(root)/Library/LaunchDaemons/\(label).plist" }
+
+        /// The same app where the jailbreak keeps its files in `root` instead (Amethyst: the
+        /// root of the system). The SSH server is built for /var/jb only, so it stays off.
+        func rooted(at root: String) -> Configuration {
+            guard root != self.root else { return self }
+            func move(_ path: String) -> String { path.hasPrefix(self.root + "/") ? root + path.dropFirst(self.root.count) : path }
+            var moved = self
+            moved.root = root
+            moved.payloads = payloads.map { ($0.resource, move($0.path)) }
+            moved.leftovers = leftovers.map(move)
+            moved.ssh = false
+            return moved
+        }
         /// Where the helper publishes its socket and credentials. Not /var/run: the helper
         /// starts early in the screen restart, and iOS empties /var/run after that, leaving
         /// the helper listening on a socket nobody can find.
@@ -89,21 +112,26 @@ final class StorageAccess: @unchecked Sendable {
     /// UserDefaults stops reaching the app's settings).
     private let folder: URL
     /// The last attempt, kept across launches: "started" while one runs (it stays if the
-    /// device restarted during it), "failed", or "restarted" after the screen restart some
-    /// older devices need first. No file when access was obtained or never tried.
+    /// device restarted during it), "failed", "restarted" after the screen restart some
+    /// older devices need first, or "rebooting" while a run that restarts the whole device
+    /// goes on (the app then starts from its first page). No file when access was obtained or
+    /// never tried.
     private var attemptFile: URL { folder.appendingPathComponent("attempt") }
     /// What happened, step by step, for whoever looks into a failure. The pages say little.
     private var logFile: URL { folder.appendingPathComponent("access.log") }
 
     init(bridge: AccessBridge, configuration: Configuration) {
         self.bridge = bridge
-        self.configuration = configuration
+        self.configuration = configuration.rooted(at: bridge.jailbreakRoot?() ?? configuration.root)
         folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/" + configuration.state)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // Made here, as the app's user: later lines may come from root.
         if !FileManager.default.fileExists(atPath: logFile.path) { FileManager.default.createFile(atPath: logFile.path, contents: nil) }
-        log("launch, pid \(getpid())")
+        log("launch, pid \(getpid()), jailbreak root \(self.configuration.root.isEmpty ? "/" : self.configuration.root)")
     }
+
+    /// The device restarts once before access is there (Amethyst's first run): the pages say so.
+    var restartsDevice: Bool { bridge.needsDeviceRestart?() ?? false }
 
     func log(_ text: String) {
         NSLog("%@: %@", configuration.name, text)
@@ -177,6 +205,12 @@ final class StorageAccess: @unchecked Sendable {
                 log("this device needs its screen restarted first")
                 bridge.restartScreen()
                 return
+            }
+            // The device restarts during this run: opened again, the app shows its first page,
+            // and Continue goes on with access.
+            if restartsDevice {
+                log("the device restarts once during this run")
+                record("rebooting")
             }
             var prepared = false
             if let error = bridge.obtain({ [self] in prepared = true; installHelper(elevated: true) }) { return fail(error, update) }
