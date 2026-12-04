@@ -110,4 +110,12 @@ final class OperationHistoryTests: XCTestCase {
         XCTAssertEqual(try engine.snapshot().operation?.status, .stopped)
         XCTAssertEqual(try engine.snapshot().operation?.message, "The partition update failed.")
     }
+
+    func testBootIdentityUsesStableBootSessionUUID() {
+        let first = DeviceEngine.bootIdentity()
+        let second = DeviceEngine.bootIdentity()
+        XCTAssertEqual(first, second)
+        XCTAssertNotEqual(first, "unknown-boot")
+        XCTAssertNotNil(UUID(uuidString: first), "expected kern.bootsessionuuid UUID, got \(first)")
+    }
 }
