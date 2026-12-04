@@ -75,6 +75,7 @@ public final class DeviceEngine: @unchecked Sendable {
     }
 
     public func refresh() {
+        autoreleasepool {
         let flags: (minimum: Bool, snapshots: Bool)? = sync {
             guard !sampling else { return nil }
             sampling = true
@@ -122,6 +123,7 @@ public final class DeviceEngine: @unchecked Sendable {
             case .failure(let error): inspectionError = error.localizedDescription
             }
             sampling = false
+        }
         }
     }
 
@@ -349,97 +351,107 @@ public final class DeviceEngine: @unchecked Sendable {
 
     private func perform() {
         defer { sync { executing = false } }
+        enum LoopOutcome { case next, done, abort }
         do {
             while true {
-                let next: (Record, OperationStep)? = sync {
-                    guard let saved = record, saved.operation.status == .running, let step = saved.operation.currentStep else { return nil }
-                    return (saved, step)
-                }
-                guard let (saved, step) = next else { break }
-                let source = source
-                let before = try DeviceInspector.inspect(source, queryMinimum: step == .checking || step.isResize, minimumMaxAge: 0)
-                let plan = saved.operation.plan
-                if step == .shrinkAPFS {
-                    guard try shrinkAPFSInSteps(saved, first: before) else { return }
-                } else if [.expandPartition, .shrinkPartition, .growAPFS, .createLinux].contains(step) {
-                    try sync {
-                        guard let current = record, current.operation.id == saved.operation.id else { throw ResizeError("Operation ownership changed.") }
-                        accept(before)
+                let outcome: LoopOutcome = try autoreleasepool {
+                    let next: (Record, OperationStep)? = sync {
+                        guard let saved = record, saved.operation.status == .running, let step = saved.operation.currentStep else { return nil }
+                        return (saved, step)
                     }
-                    let job = DeviceJob(source: source, step: step, plan: plan, expectedGPT: before.gpt,
-                                        expectedContainerBytes: before.layout.containerBytes)
-                    let result = try run(job)
-                    if result.outcome != .success {
-                        stopAfterWorker(result)
-                        return
-                    }
-                    let after = try DeviceInspector.inspect(source, queryMinimum: false)
-                    try sync {
-                        if step.isResize {
-                            guard after.layout.containerBytes == plan.targetBytes, after.gpt == before.gpt else {
-                                throw ResizeError("The resize call returned, but independent APFS/GPT readback did not match the plan.")
-                            }
-                        } else {
-                            let addition = step == .createLinux ? plan.after.partitions.first { candidate in !before.layout.partitions.contains(where: { $0.id == candidate.id }) } : nil
-                            let expected = try before.gpt.changingEnd(partitionID: before.layout.backingPartitionID,
-                                                                     to: step == .createLinux ? before.layout.apfs.lastLBA : plan.after.apfs.lastLBA,
-                                                                     adding: addition,
-                                                                     removing: step == plan.removalStep ? plan.request.replacing : [])
-                            guard after.gpt == expected else { throw ResizeError("The GPT worker returned, but independent readback did not match.") }
+                    guard let (saved, step) = next else { return .done }
+                    let source = source
+                    let before = try DeviceInspector.inspect(source, queryMinimum: step == .checking || step.isResize, minimumMaxAge: 0)
+                    let plan = saved.operation.plan
+                    if step == .shrinkAPFS {
+                        guard try shrinkAPFSInSteps(saved, first: before) else { return .abort }
+                    } else if [.expandPartition, .shrinkPartition, .growAPFS, .createLinux].contains(step) {
+                        try sync {
+                            guard let current = record, current.operation.id == saved.operation.id else { throw ResizeError("Operation ownership changed.") }
+                            accept(before)
                         }
-                        accept(after)
-                        try completeStep(step)
-                    }
-                    // The grown GPT is on disk and verified: ask the kernel to read it again,
-                    // so the grow can find the larger partition without a restart. The grow
-                    // step checks the visible size itself, exactly as without this.
-                    if step == .expandPartition, !source.isFixture {
-                        PartitionReprobe.attempt(partition: after.layout.apfs.bsdName, target: UInt64(plan.targetBytes),
-                                                 journal: directory)
-                    }
-                } else {
-                    try sync {
-                        guard let current = record, current.operation.id == saved.operation.id else { throw ResizeError("Operation ownership changed.") }
-                        accept(before)
-                        if step == .checking {
-                            guard before.layout.revision == plan.before.revision,
-                                  before.layout.diskID == plan.before.diskID,
-                                  before.layout.containerID == plan.before.containerID else {
-                                throw ResizeError("Storage changed after authorization. No worker was started.")
-                            }
-                            _ = try Planner.make(plan.request, on: before.layout)
-                        } else if step == .verifyAPFS {
-                            guard before.layout.containerBytes == plan.targetBytes else { throw ResizeError("APFS capacity did not match the approved target.") }
-                        } else if step == .verifyPartition {
-                            guard before.layout.backingBytes == plan.targetBytes else { throw ResizeError("The backing-partition update could not be verified.") }
-                        } else if step == .verifyLayout {
-                            let originalGPT = try tryOriginalGPT(saved.operation.id)
-                            guard before.layout.containerBytes == plan.targetBytes, before.layout.backingBytes == plan.targetBytes,
-                                  Partition.same(before.layout.partitions, plan.after.partitions),
-                                  before.gpt.mbr == originalGPT.mbr else {
-                                throw ResizeError("The final layout does not match the approved plan.")
-                            }
+                        let job = DeviceJob(source: source, step: step, plan: plan, expectedGPT: before.gpt,
+                                            expectedContainerBytes: before.layout.containerBytes)
+                        let result = try run(job)
+                        if result.outcome != .success {
+                            stopAfterWorker(result)
+                            return .abort
                         }
-                        try completeStep(step)
+                        let after = try DeviceInspector.inspect(source, queryMinimum: false)
+                        try sync {
+                            if step.isResize {
+                                guard after.layout.containerBytes == plan.targetBytes, after.gpt == before.gpt else {
+                                    throw ResizeError("The resize call returned, but independent APFS/GPT readback did not match the plan.")
+                                }
+                            } else {
+                                let addition = step == .createLinux ? plan.after.partitions.first { candidate in !before.layout.partitions.contains(where: { $0.id == candidate.id }) } : nil
+                                let expected = try before.gpt.changingEnd(partitionID: before.layout.backingPartitionID,
+                                                                         to: step == .createLinux ? before.layout.apfs.lastLBA : plan.after.apfs.lastLBA,
+                                                                         adding: addition,
+                                                                         removing: step == plan.removalStep ? plan.request.replacing : [])
+                                guard after.gpt == expected else { throw ResizeError("The GPT worker returned, but independent readback did not match.") }
+                            }
+                            accept(after)
+                            try completeStep(step)
+                        }
+                        // The grown GPT is on disk and verified: ask the kernel to read it again,
+                        // so the grow can find the larger partition without a restart. The grow
+                        // step checks the visible size itself, exactly as without this.
+                        if step == .expandPartition, !source.isFixture {
+                            PartitionReprobe.attempt(partition: after.layout.apfs.bsdName, target: UInt64(plan.targetBytes),
+                                                     journal: directory)
+                        }
+                    } else {
+                        try sync {
+                            guard let current = record, current.operation.id == saved.operation.id else { throw ResizeError("Operation ownership changed.") }
+                            accept(before)
+                            if step == .checking {
+                                guard before.layout.revision == plan.before.revision,
+                                      before.layout.diskID == plan.before.diskID,
+                                      before.layout.containerID == plan.before.containerID else {
+                                    throw ResizeError("Storage changed after authorization. No worker was started.")
+                                }
+                                _ = try Planner.make(plan.request, on: before.layout)
+                            } else if step == .verifyAPFS {
+                                guard before.layout.containerBytes == plan.targetBytes else { throw ResizeError("APFS capacity did not match the approved target.") }
+                            } else if step == .verifyPartition {
+                                guard before.layout.backingBytes == plan.targetBytes else { throw ResizeError("The backing-partition update could not be verified.") }
+                            } else if step == .verifyLayout {
+                                let originalGPT = try tryOriginalGPT(saved.operation.id)
+                                guard before.layout.containerBytes == plan.targetBytes, before.layout.backingBytes == plan.targetBytes,
+                                      Partition.same(before.layout.partitions, plan.after.partitions),
+                                      before.gpt.mbr == originalGPT.mbr else {
+                                    throw ResizeError("The final layout does not match the approved plan.")
+                                }
+                            }
+                            try completeStep(step)
+                        }
                     }
+                    return .next
                 }
+                if outcome == .done { break }
+                if outcome == .abort { return }
             }
-            let source = source
-            DeviceInspector.forgetMinimum()
-            let final = try DeviceInspector.inspect(source)
-            try sync {
-                snapshotScannedAt = nil
-                accept(final)
-                record?.operation.status = .completed
-                record?.operation.message = OperationHistory.completedMessage
-                try persist()
+            try autoreleasepool {
+                let source = source
+                DeviceInspector.forgetMinimum()
+                let final = try DeviceInspector.inspect(source)
+                try sync {
+                    snapshotScannedAt = nil
+                    accept(final)
+                    record?.operation.status = .completed
+                    record?.operation.message = OperationHistory.completedMessage
+                    try persist()
+                }
             }
         } catch {
-            sync {
-                record?.operation.status = .unknown
-                record?.operation.workerPID = nil
-                record?.operation.message = error.localizedDescription + " No remaining stage was attempted."
-                try? persist()
+            autoreleasepool {
+                sync {
+                    record?.operation.status = .unknown
+                    record?.operation.workerPID = nil
+                    record?.operation.message = error.localizedDescription + " No remaining stage was attempted."
+                    try? persist()
+                }
             }
         }
     }
@@ -459,66 +471,70 @@ public final class DeviceEngine: @unchecked Sendable {
         var number = 0
         var previousSeconds: Double?
         while before.layout.containerBytes > plan.targetBytes {
-            if sync({ record?.operation.stopRequested == true }) {
-                try endStopped(saved, before: before, steps: number)
-                return false
-            }
-            if number > 0 {
-                sleep(ShrinkSteps.pauseSeconds)
-                let rested = try DeviceInspector.inspect(source, queryMinimum: false)
-                guard rested.gpt == before.gpt, rested.layout.containerBytes == before.layout.containerBytes,
-                      rested.layout.containerID == before.layout.containerID else {
-                    throw ResizeError("Storage changed between APFS shrink steps. No further step was started.")
+            let keepGoing: Bool = try autoreleasepool {
+                if sync({ record?.operation.stopRequested == true }) {
+                    try endStopped(saved, before: before, steps: number)
+                    return false
                 }
-                before = rested
-            }
-            let map = DeviceInspector.spaceMap(source, matching: before)
-            let target = ShrinkSteps.nextTarget(from: before.layout.containerBytes, to: plan.targetBytes, map: map, budget: budget)
-            let progress = APFSStepProgress(number: number + 1,
-                                            plannedCount: number + 1 + ShrinkSteps.count(from: target, to: plan.targetBytes, map: map, budget: budget),
-                                            fromBytes: before.layout.containerBytes, targetBytes: target,
-                                            dataBudgetBytes: map == nil ? nil : budget, previousCallSeconds: previousSeconds)
-            // One locked step: a stop is either seen here, before the step exists, or
-            // asked for while the step shown to the user is this one.
-            let stopping: Bool = try sync {
-                guard let current = record, current.operation.id == saved.operation.id else { throw ResizeError("Operation ownership changed.") }
-                if current.operation.stopRequested == true { return true }
-                accept(before)
-                record?.operation.apfsStep = progress
-                record?.operation.stepStartedAt = Date()
-                try persist()
-                return false
-            }
-            if stopping {
-                try endStopped(saved, before: before, steps: number)
-                return false
-            }
-            number += 1
-            let job = DeviceJob(source: source, step: .shrinkAPFS, plan: plan, expectedGPT: before.gpt,
-                                expectedContainerBytes: before.layout.containerBytes, apfsTargetBytes: target)
-            let began = ProcessInfo.processInfo.systemUptime
-            var result = try run(job)
-            let seconds = result.callSeconds ?? (ProcessInfo.processInfo.systemUptime - began)
-            let stepName = "APFS shrink \(progress.label.lowercased()) (\(Capacity.gb(progress.fromBytes)) to \(Capacity.gb(target)))"
-            if result.outcome != .success {
-                if number > 1 {
-                    result.message = "\(stepName): \(result.message) Earlier steps completed and were verified; the approved target \(Capacity.gb(plan.targetBytes)) was not reached."
+                if number > 0 {
+                    sleep(ShrinkSteps.pauseSeconds)
+                    let rested = try DeviceInspector.inspect(source, queryMinimum: false)
+                    guard rested.gpt == before.gpt, rested.layout.containerBytes == before.layout.containerBytes,
+                          rested.layout.containerID == before.layout.containerID else {
+                        throw ResizeError("Storage changed between APFS shrink steps. No further step was started.")
+                    }
+                    before = rested
                 }
-                stopAfterWorker(result)
-                return false
+                let map = DeviceInspector.spaceMap(source, matching: before)
+                let target = ShrinkSteps.nextTarget(from: before.layout.containerBytes, to: plan.targetBytes, map: map, budget: budget)
+                let progress = APFSStepProgress(number: number + 1,
+                                                plannedCount: number + 1 + ShrinkSteps.count(from: target, to: plan.targetBytes, map: map, budget: budget),
+                                                fromBytes: before.layout.containerBytes, targetBytes: target,
+                                                dataBudgetBytes: map == nil ? nil : budget, previousCallSeconds: previousSeconds)
+                // One locked step: a stop is either seen here, before the step exists, or
+                // asked for while the step shown to the user is this one.
+                let stopping: Bool = try sync {
+                    guard let current = record, current.operation.id == saved.operation.id else { throw ResizeError("Operation ownership changed.") }
+                    if current.operation.stopRequested == true { return true }
+                    accept(before)
+                    record?.operation.apfsStep = progress
+                    record?.operation.stepStartedAt = Date()
+                    try persist()
+                    return false
+                }
+                if stopping {
+                    try endStopped(saved, before: before, steps: number)
+                    return false
+                }
+                number += 1
+                let job = DeviceJob(source: source, step: .shrinkAPFS, plan: plan, expectedGPT: before.gpt,
+                                    expectedContainerBytes: before.layout.containerBytes, apfsTargetBytes: target)
+                let began = ProcessInfo.processInfo.systemUptime
+                var result = try run(job)
+                let seconds = result.callSeconds ?? (ProcessInfo.processInfo.systemUptime - began)
+                let stepName = "APFS shrink \(progress.label.lowercased()) (\(Capacity.gb(progress.fromBytes)) to \(Capacity.gb(target)))"
+                if result.outcome != .success {
+                    if number > 1 {
+                        result.message = "\(stepName): \(result.message) Earlier steps completed and were verified; the approved target \(Capacity.gb(plan.targetBytes)) was not reached."
+                    }
+                    stopAfterWorker(result)
+                    return false
+                }
+                let after = try DeviceInspector.inspect(source, queryMinimum: false)
+                guard after.layout.containerBytes == target, after.gpt == before.gpt else {
+                    throw ResizeError("\(stepName): the resize call returned, but independent APFS/GPT readback did not match the step.")
+                }
+                budget = ShrinkSteps.adjustedBudget(budget, afterCallSeconds: seconds)
+                previousSeconds = seconds
+                try sync {
+                    accept(after)
+                    record?.operation.apfsStep?.previousCallSeconds = seconds
+                    try persist()
+                }
+                before = after
+                return true
             }
-            let after = try DeviceInspector.inspect(source, queryMinimum: false)
-            guard after.layout.containerBytes == target, after.gpt == before.gpt else {
-                throw ResizeError("\(stepName): the resize call returned, but independent APFS/GPT readback did not match the step.")
-            }
-            budget = ShrinkSteps.adjustedBudget(budget, afterCallSeconds: seconds)
-            previousSeconds = seconds
-            try sync {
-                accept(after)
-                record?.operation.apfsStep?.previousCallSeconds = seconds
-                try persist()
-            }
-            before = after
+            if !keepGoing { return false }
         }
         try sync {
             guard before.layout.containerBytes == plan.targetBytes else {
@@ -662,9 +678,21 @@ public final class DeviceEngine: @unchecked Sendable {
     private func tryOriginalGPT(_ id: UUID) throws -> GPTImage {
         try JSONDecoder().decode(GPTImage.self, from: Data(contentsOf: directory.appendingPathComponent("backups/\(id.uuidString).gpt.json")))
     }
-    private static func bootIdentity() -> String {
-        var time = timeval(), length = MemoryLayout<timeval>.size
-        guard sysctlbyname("kern.boottime", &time, &length, nil, 0) == 0 else { return "unknown-boot" }
+    /// Identifies the current kernel boot. Prefer `kern.bootsessionuuid`,
+    /// which stays constant for the entire boot; `kern.boottime` shifts when
+    /// NTP adjusts the wall clock, which would make a helper restart look
+    /// like a device reboot.
+    public static func bootIdentity() -> String {
+        var uuidLength = 0
+        if sysctlbyname("kern.bootsessionuuid", nil, &uuidLength, nil, 0) == 0, uuidLength > 1, uuidLength < 128 {
+            var buffer = [CChar](repeating: 0, count: uuidLength)
+            if sysctlbyname("kern.bootsessionuuid", &buffer, &uuidLength, nil, 0) == 0 {
+                let uuid = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !uuid.isEmpty { return uuid }
+            }
+        }
+        var time = timeval(), timeLength = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &time, &timeLength, nil, 0) == 0 else { return "unknown-boot" }
         return "\(time.tv_sec):\(time.tv_usec)"
     }
 }

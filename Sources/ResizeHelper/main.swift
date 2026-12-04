@@ -91,7 +91,9 @@ final class HelperServer: @unchecked Sendable {
         }
         Thread { [engine] in
             while true {
-                engine.refresh()
+                autoreleasepool {
+                    engine.refresh()
+                }
                 Thread.sleep(forTimeInterval: 5)
             }
         }.start()
@@ -116,43 +118,45 @@ final class HelperServer: @unchecked Sendable {
                     // the established socket so heartbeats need no filesystem
                     // pathname lookup while APFS is freezing filesystem I/O.
                     while true {
-                    let request = try JSONDecoder().decode(LocalRPCRequest.self, from: LocalFrames.read(from: fd))
-                    guard constantTimeEqual(request.token, token) else { throw ResizeError("Invalid local helper credentials.") }
-                    served.lock(); wasServed = true; served.unlock()
-                    // The response may be delayed by initial inspection. The client
-                    // times out without resubmitting mutations; state lives here.
-                    // The engine releases its lock during disk reads, so a slow
-                    // request on one connection never stalls status on another.
-                    let response: LocalRPCResponse
-                    do {
-                        let encoder = JSONEncoder(), decoder = JSONDecoder()
-                        let body: Data
-                        switch request.method {
-                        case "snapshot": body = try encoder.encode(engine.snapshot())
-                        case "plan":
-                            guard let data = request.body else { throw ResizeError("Missing review request.") }
-                            body = try encoder.encode(engine.plan(decoder.decode(PlanRequest.self, from: data)))
-                        case "start":
-                            guard let data = request.body else { throw ResizeError("Missing start request.") }
-                            body = try encoder.encode(engine.start(decoder.decode(StartRequest.self, from: data)))
-                        case "stop":
-                            guard let data = request.body else { throw ResizeError("Missing stop request.") }
-                            body = try encoder.encode(engine.stop(decoder.decode(StopRequest.self, from: data)))
-                        case "acknowledge":
-                            guard let data = request.body else { throw ResizeError("Missing acknowledge request.") }
-                            body = try encoder.encode(engine.acknowledge(decoder.decode(AcknowledgeRequest.self, from: data)))
-                        case "renameSnapshot":
-                            guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
-                            body = try encoder.encode(engine.renameSnapshot(decoder.decode(SnapshotRequest.self, from: data)))
-                        case "removeSnapshot", "takeSnapshot":
-                            guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
-                            let snapshotRequest = try decoder.decode(SnapshotRequest.self, from: data)
-                            body = try encoder.encode(request.method == "removeSnapshot" ? engine.removeSnapshot(snapshotRequest) : engine.takeSnapshot(snapshotRequest))
-                        default: throw ResizeError("Unsupported operation. No shell or arbitrary-file API is exposed.")
+                        try autoreleasepool {
+                            let request = try JSONDecoder().decode(LocalRPCRequest.self, from: LocalFrames.read(from: fd))
+                            guard constantTimeEqual(request.token, token) else { throw ResizeError("Invalid local helper credentials.") }
+                            served.lock(); wasServed = true; served.unlock()
+                            // The response may be delayed by initial inspection. The client
+                            // times out without resubmitting mutations; state lives here.
+                            // The engine releases its lock during disk reads, so a slow
+                            // request on one connection never stalls status on another.
+                            let response: LocalRPCResponse
+                            do {
+                                let encoder = JSONEncoder(), decoder = JSONDecoder()
+                                let body: Data
+                                switch request.method {
+                                case "snapshot": body = try encoder.encode(engine.snapshot())
+                                case "plan":
+                                    guard let data = request.body else { throw ResizeError("Missing review request.") }
+                                    body = try encoder.encode(engine.plan(decoder.decode(PlanRequest.self, from: data)))
+                                case "start":
+                                    guard let data = request.body else { throw ResizeError("Missing start request.") }
+                                    body = try encoder.encode(engine.start(decoder.decode(StartRequest.self, from: data)))
+                                case "stop":
+                                    guard let data = request.body else { throw ResizeError("Missing stop request.") }
+                                    body = try encoder.encode(engine.stop(decoder.decode(StopRequest.self, from: data)))
+                                case "acknowledge":
+                                    guard let data = request.body else { throw ResizeError("Missing acknowledge request.") }
+                                    body = try encoder.encode(engine.acknowledge(decoder.decode(AcknowledgeRequest.self, from: data)))
+                                case "renameSnapshot":
+                                    guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
+                                    body = try encoder.encode(engine.renameSnapshot(decoder.decode(SnapshotRequest.self, from: data)))
+                                case "removeSnapshot", "takeSnapshot":
+                                    guard let data = request.body else { throw ResizeError("Missing snapshot request.") }
+                                    let snapshotRequest = try decoder.decode(SnapshotRequest.self, from: data)
+                                    body = try encoder.encode(request.method == "removeSnapshot" ? engine.removeSnapshot(snapshotRequest) : engine.takeSnapshot(snapshotRequest))
+                                default: throw ResizeError("Unsupported operation. No shell or arbitrary-file API is exposed.")
+                                }
+                                response = LocalRPCResponse(body: body)
+                            } catch { response = LocalRPCResponse(error: ResizeError(error.localizedDescription)) }
+                            try? LocalFrames.write(JSONEncoder().encode(response), to: fd)
                         }
-                        response = LocalRPCResponse(body: body)
-                    } catch { response = LocalRPCResponse(error: ResizeError(error.localizedDescription)) }
-                    try? LocalFrames.write(JSONEncoder().encode(response), to: fd)
                     }
                 } catch { try? LocalFrames.write(JSONEncoder().encode(LocalRPCResponse(error: ResizeError(error.localizedDescription))), to: fd) }
             }
