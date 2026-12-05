@@ -48,6 +48,10 @@ final class AppModel {
     /// `.getting` and `.failed` have their own pages, before any storage is shown.
     private(set) var accessPhase: StorageAccess.Phase
     private var accessBegun = false
+    #if targetEnvironment(simulator)
+    /// The layout check (LayoutCheck.swift) shows each Storage access page.
+    func showAccessPage(_ phase: StorageAccess.Phase) { accessPhase = phase }
+    #endif
 
     init(access: StorageAccess? = nil) {
         self.access = access
