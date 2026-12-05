@@ -6,7 +6,7 @@
 # also makes the compiler reject any API newer than iOS 12.
 #
 # Swift runtime: iOS 12.2 and later have it in /usr/lib/swift; iOS 12.0 and 12.1 do
-# not. As Xcode does for apps, the app bundles Apple's back-deployment runtime
+# not. As Xcode does for apps, the app (and the Amethyst payload) bundles Apple's back-deployment runtime
 # (toolchain usr/lib/swift-5.0/iphoneos) in ResizeAPFS.app/Frameworks, searched after
 # /usr/lib/swift, so the system copy wins wherever it exists. The checkra1n route
 # copies only the helper file; it always installs the app first and removes it last,
@@ -98,8 +98,10 @@ for binary in "$app/ResizeAPFS" "$out/resize-helper"; do
 done
 # The app without DFU on iOS 12 and 13 (scripts/embed.py puts this into the pinned Amethyst app
 # on the user's computer): the interface as a library, the resources it needs, the helper, and
-# Amethyst's executable built from its source (scripts/build-amethyst.sh). The library needs
-# Swift in iOS (12.2 and later): it is loaded by Amethyst's executable, which brings no runtime.
+# Amethyst's executable built from its source (scripts/build-amethyst.sh). Amethyst brings no
+# Swift runtime, so the payload brings the app's back-deployment runtime in Resources/Frameworks,
+# which lands in the host app's Frameworks next to the library: iOS 12.0 and 12.1 load it from
+# there, iOS 12.2 and later take their own from /usr/lib/swift, searched first.
 access="$out/access"
 mkdir -p "$access/Resources" "$access/host"
 xcrun --sdk iphoneos clang -target "$target" -isysroot "$sdk" -Os -fobjc-arc -fmodules \
@@ -108,9 +110,26 @@ xcrun --sdk iphoneos clang -target "$target" -isysroot "$sdk" -Os -fobjc-arc -fm
 swiftc -parse-as-library -emit-library -module-name ResizeAccess -I "$build" -L "$build" -lResizeCore \
   $(ls App/*.swift | grep -v '^App/AppDelegate.swift$') Access/StorageAccess.swift "$build/AmethystBridge.o" \
   -Xlinker -install_name -Xlinker @executable_path/Frameworks/ResizeAccess.dylib \
+  -Xlinker -rpath -Xlinker @executable_path/Frameworks \
   -o "$access/ResizeAccess.dylib"
 first=$(xcrun otool -l "$access/ResizeAccess.dylib" | awk '/cmd LC_RPATH/ {getline; getline; print $2; exit}')
 [[ "$first" == /usr/lib/swift ]] || { echo "ResizeAccess.dylib must search /usr/lib/swift first, not $first." >&2; exit 1; }
+mkdir -p "$access/Resources/Frameworks"
+pending=$(rpath_libs "$access/ResizeAccess.dylib")
+while [[ -n "$pending" ]]; do
+  next=""
+  for lib in $pending; do
+    [[ -f "$access/Resources/Frameworks/$lib" || ! -f "$app/Frameworks/$lib" ]] && continue
+    cp "$app/Frameworks/$lib" "$access/Resources/Frameworks/$lib"
+    next+=" $(rpath_libs "$app/Frameworks/$lib")"
+  done
+  pending=$(echo $next | tr ' ' '\n' | sort -u)
+done
+for binary in "$access/ResizeAccess.dylib" "$access"/Resources/Frameworks/*.dylib; do
+  for lib in $(strong_libs "$binary"); do
+    [[ -f "$access/Resources/Frameworks/$lib" ]] || { echo "$binary needs $lib, which iOS 12.0 lacks and which is not bundled." >&2; exit 1; }
+  done
+done
 xcrun --sdk iphoneos strip -x "$access/ResizeAccess.dylib"
 codesign --force --sign - --timestamp=none "$access/ResizeAccess.dylib"
 cp "$app/Info.plist" "$access/Info.plist"

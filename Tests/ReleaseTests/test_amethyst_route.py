@@ -49,6 +49,15 @@ class EmbedTests(unittest.TestCase):
             self.assertEqual(archive.read(app + 'Base.lproj/LaunchScreen.storyboardc/Info.plist'), b'ours')
             self.assertNotIn(app + embed.HOST + '/Amethyst', archive.namelist())
 
+    def test_the_swift_runtime_lands_next_to_the_library(self):
+        # Amethyst brings no Swift runtime: iOS 12.0 and 12.1 load the payload's.
+        (self.payload / 'Resources/Frameworks').mkdir(parents=True)
+        (self.payload / 'Resources/Frameworks/libswiftCore.dylib').write_bytes(b'runtime')
+        with self.prepared() as archive:
+            app = 'Payload/Amethyst.app/Frameworks/'
+            self.assertEqual(archive.read(app + 'libswiftCore.dylib'), b'runtime')
+            self.assertEqual(archive.read(app + 'ResizeAccess.dylib'), b'\xcf\xfa\xed\xfe library')
+
     def test_the_official_stripped_executable_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'run_jailbreak.*built from its source'):
             embed.check_amethyst(amethyst_executable(stripped=True))
