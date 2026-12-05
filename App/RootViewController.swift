@@ -97,8 +97,7 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
             footerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             footerBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            footer.topAnchor.constraint(equalTo: footerBar.topAnchor, constant: 12),
-            footer.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -16),
+            footerFilled[0], footerFilled[1],
             footer.centerXAnchor.constraint(equalTo: footerBar.centerXAnchor),
             footer.widthAnchor.constraint(lessThanOrEqualToConstant: metrics.contentWidth), footerWidth, footerCap,
         ])
@@ -110,8 +109,12 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
     }
     private var sideConstraints: [NSLayoutConstraint] = []
     private var headerTop: NSLayoutConstraint?
-    /// An empty footer is no height, not one iOS picks (LayoutCheck.swift).
-    private lazy var footerEmpty = footer.heightAnchor.constraint(equalToConstant: 0)
+    /// The bar around the buttons; without buttons it takes no room at all, and the page
+    /// scrolls to the bottom of the screen with its own padding under it.
+    private lazy var footerFilled = [footer.topAnchor.constraint(equalTo: footerBar.topAnchor, constant: 12),
+                                     footer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)]
+    private lazy var footerEmpty = [footerBar.topAnchor.constraint(equalTo: view.bottomAnchor), footer.heightAnchor.constraint(equalToConstant: 0),
+                                    footer.topAnchor.constraint(equalTo: footerBar.topAnchor)]
 
     /// A hairline under the header once the page scrolls beneath it.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -203,7 +206,9 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
         footer.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for view in Pages(self, metrics).footer() { footer.addArrangedSubview(view) }
         footerBar.isHidden = footer.arrangedSubviews.isEmpty
-        footerEmpty.isActive = footer.arrangedSubviews.isEmpty
+        let empty = footer.arrangedSubviews.isEmpty
+        NSLayoutConstraint.deactivate(empty ? footerFilled : footerEmpty)
+        NSLayoutConstraint.activate(empty ? footerEmpty : footerFilled)
         footerKey = key
     }
 
