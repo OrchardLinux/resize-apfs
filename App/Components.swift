@@ -332,8 +332,11 @@ final class ActionButton: UIControl {
         row.isUserInteractionEnabled = false
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
+        // 50 high: a height left open is one iOS versions pick differently (LayoutCheck.swift).
+        let height = heightAnchor.constraint(equalToConstant: 50)
+        height.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([row.centerXAnchor.constraint(equalTo: centerXAnchor), row.centerYAnchor.constraint(equalTo: centerYAnchor),
-                                     heightAnchor.constraint(greaterThanOrEqualToConstant: 50)])
+                                     heightAnchor.constraint(greaterThanOrEqualToConstant: 50), height])
         isEnabled = enabled
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
         isAccessibilityElement = true

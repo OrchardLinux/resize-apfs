@@ -22,3 +22,18 @@ jobs:
           python3 -m unittest discover -s Tests/ReleaseTests
       - name: Host tests
         run: swift test -j 2
+  # Every Storage access page and dialog at the size of every iPhone, iPod touch
+  # and iPad (App/LayoutCheck.swift): fails on a width or height left to iOS
+  # (iOS 12 drew such a page two letters wide in the companion), broken or cut
+  # off text and anything off the screen.
+  layout:
+    runs-on: macos-15-intel  # arm64 Mac runners are short; queued jobs are dropped after 15 min
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Layout check
+        run: scripts/check-layout.sh

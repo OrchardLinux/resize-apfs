@@ -91,6 +91,8 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
             page.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
             page.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
             page.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            // Scrolls up and down only: the content is as wide as the screen.
+            scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
             page.widthAnchor.constraint(lessThanOrEqualToConstant: metrics.contentWidth), width, widthCap,
             footerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -108,6 +110,8 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
     }
     private var sideConstraints: [NSLayoutConstraint] = []
     private var headerTop: NSLayoutConstraint?
+    /// An empty footer is no height, not one iOS picks (LayoutCheck.swift).
+    private lazy var footerEmpty = footer.heightAnchor.constraint(equalToConstant: 0)
 
     /// A hairline under the header once the page scrolls beneath it.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -199,6 +203,7 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
         footer.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for view in Pages(self, metrics).footer() { footer.addArrangedSubview(view) }
         footerBar.isHidden = footer.arrangedSubviews.isEmpty
+        footerEmpty.isActive = footer.arrangedSubviews.isEmpty
         footerKey = key
     }
 

@@ -51,7 +51,8 @@ final class DialogController: UIViewController {
         box.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(box)
         let width = box.widthAnchor.constraint(equalToConstant: 300)
-        width.priority = .defaultHigh
+        // Above the text's own wishes (750): its width is never left to iOS (LayoutCheck.swift).
+        width.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             column.topAnchor.constraint(equalTo: box.topAnchor), column.bottomAnchor.constraint(equalTo: box.bottomAnchor),
             column.leadingAnchor.constraint(equalTo: box.leadingAnchor), column.trailingAnchor.constraint(equalTo: box.trailingAnchor),

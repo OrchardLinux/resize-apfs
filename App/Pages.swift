@@ -172,8 +172,11 @@ struct Pages {
             let lines = stack(.vertical, 3, device.enumerated().map { label($1, Theme.font(m.caption, $0 == 0 ? .medium : .regular), $0 == 0 ? Theme.ink : Theme.muted, lines: 1, align: .right) }, align: .trailing)
             return stack(.horizontal, 10, [tile, name, spacer(), lines] + trailing, align: .center)
         }
+        // The names take the rest of the row: no width of theirs is left to iOS.
         let titles = stack(.vertical, 4, [name, label(device.joined(separator: " · "), Theme.font(m.caption), Theme.muted, lines: 2)])
-        return stack(.horizontal, 12, [tile, titles, spacer()] + trailing, align: .center)
+        titles.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        trailing.forEach { $0.setContentHuggingPriority(.required, for: .horizontal) }
+        return stack(.horizontal, 12, [tile, titles] + trailing, align: .center)
     }
 
     private func title(_ text: String, _ subtitle: String?, identifier: String? = nil, centered: Bool = false) -> UIView {
@@ -190,6 +193,9 @@ struct Pages {
         heading.textAlignment = .center
         let views: [UIView] = [badge, heading] + lines.map { label($0, Theme.font(m.description), Theme.muted, align: .center) }
         let column = stack(.vertical, 10, views, align: .center)
+        // The text as wide as the page, centred in it: a width left to iOS is one iOS 12
+        // can make a few letters (the companion's Storage access page did).
+        for view in views where view is UILabel { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
         column.setCustomSpacing(16, after: badge)
         column.isLayoutMarginsRelativeArrangement = true
         column.layoutMargins = UIEdgeInsets(top: m.regular ? 24 : 12, left: 0, bottom: 0, right: 0)
