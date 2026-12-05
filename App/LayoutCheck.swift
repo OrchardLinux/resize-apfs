@@ -57,8 +57,15 @@ enum LayoutCheck {
         return problems
     }
 
+    /// Runs `check` once the app has launched (iOS ends an app whose launch takes as long
+    /// as the check does on a slow Mac), then prints its problems and ends the app.
+    static func start(_ check: @escaping () -> [String]) {
+        DispatchQueue.main.async { finish(check()) }
+    }
+
     /// Prints the problems and ends the app: status 0 without any.
     static func finish(_ problems: [String]) -> Never {
+        setvbuf(stdout, nil, _IOLBF, 0)
         problems.forEach { print("LAYOUT: \($0)") }
         print(problems.isEmpty ? "LAYOUT OK" : "LAYOUT FAILED: \(problems.count) problems")
         exit(problems.isEmpty ? 0 : 1)
