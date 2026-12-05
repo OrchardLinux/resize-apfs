@@ -196,7 +196,7 @@ the steps, what we depend on and what to do when something changed.
 
 ### Amethyst (iOS 12 and 13)
 
-On iOS 12.2 to 13.7 the app is the official [Amethyst](https://github.com/staturnzz/amethyst)
+On iOS 12.0 to 13.7 the app is the official [Amethyst](https://github.com/staturnzz/amethyst)
 release (1.1, pinned in `scripts/tools.py` like Dopamine) with Resize APFS in it, installed the
 same way (`scripts/amethyst_route.py`; xtool always signs, as Xcode builds nothing for iOS 12
 and 13). The differences:
@@ -224,8 +224,10 @@ and 13). The differences:
   opened again the app starts from its first page. Afterwards iOS runs from the live volume,
   so the app's existing "Remove snapshot" frees orig-fs before a shrink (Amethyst's own
   restore-rootfs needs orig-fs and stops working then).
-- **iOS 12.2 and later only:** the library needs the Swift runtime that iOS 12.0 and 12.1 lack,
-  and Amethyst's executable brings none. The checkra1n route covers those versions.
+- **The Swift runtime comes along.** Amethyst's executable brings none, so the payload carries
+  the app's back-deployment runtime in `Resources/Frameworks`, which lands in the app's
+  `Frameworks` next to the library. iOS 12.0 and 12.1 load it from there; 12.2 and later take
+  their own from `/usr/lib/swift`, searched first.
 
 Moving to a newer Amethyst: [docs/updating-amethyst.md](../docs/updating-amethyst.md).
 

@@ -86,7 +86,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 The iOS 12-14 app (`out/device-ios12`) contains the Swift runtime and system
-overlay libraries in `ResizeAPFS.app/Frameworks`, copied at build time from the
+overlay libraries in `ResizeAPFS.app/Frameworks` (and the Amethyst payload's
+`access/Resources/Frameworks`), copied at build time from the
 Xcode toolchain's back-deployment runtime (`usr/lib/swift-5.0/iphoneos`), because
 iOS 12.0 and 12.1 have no Swift runtime. They are part of the Swift project,
 licensed under the Apache License 2.0 with the Runtime Library Exception, which

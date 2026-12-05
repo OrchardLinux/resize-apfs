@@ -8,8 +8,8 @@ its storage helper as a launch daemon and talks to it as root (Access/StorageAcc
 Access/AmethystBridge.m). On a device's first run the whole device restarts once, while
 Amethyst sets iOS's system snapshot aside; the user opens the app again afterwards.
 
-iOS 12.0 and 12.1 are not served: the app's library needs the Swift runtime that iOS has from
-12.2 on, and Amethyst's executable brings none (the checkra1n route covers them).
+Amethyst's executable brings no Swift runtime, so the payload brings the app's back-deployment
+runtime (scripts/build-device-ios12.sh): iOS 12.0 and 12.1 load it from the app's Frameworks.
 
 xtool signs the app with the user's Apple ID and installs it, after one confirmation
 (sideload.py); where xtool has no release, the prepared app is left for the user to sign and
