@@ -159,6 +159,30 @@ use the system's. The helper's second search path is `/private/var/ResizeAPFS/Re
 on iOS 12.0-12.1 every helper command needs the app installed, which the route guarantees by
 copying the app before the first helper command and removing it after the last.
 
+## Jailbroken already
+
+A device that has a jailbreak with a package manager (Cydia, Sileo, Zebra, or Filza for a
+single file) gets Resize APFS as a package, with that jailbreak's own root: no other
+jailbreak is put on it and nothing of the one there is removed. Every release has two,
+built by `scripts/jailbreak_package.py` from the device payloads:
+
+- `resize-apfs_<version>_iphoneos-arm.deb`: jailbreaks that install into the system itself
+  (iOS 12 to 14: unc0ver, Chimera, Odyssey, checkra1n with Cydia), from `out/device-ios12`.
+- `resize-apfs_<version>_iphoneos-arm64.deb`: rootless jailbreaks under `/var/jb` (iOS 15
+  and later: Dopamine, palera1n), from `out/device`.
+
+Each installs `Applications/ResizeAPFS.app`, `usr/libexec/resize-apfs/resize-helper` and
+the launch daemon `Library/LaunchDaemons/org.orchardlinux.resize-apfs.package.plist` (under
+`/var/jb` for the rootless one). The daemon runs the helper as root with
+`--installed-app <the app's executable> --allow-writes`: it serves that app, by its path,
+over `/var/run/resize-apfs` as for the palera1n route, and never opens it; the user does.
+On a boot through DFU that brings Resize APFS's own overlay, it stays idle. The package's
+`postinst` adds the app to the Home Screen (`uicache`) and loads the daemon; `prerm`
+unloads it and takes the app off again. The helper logs to `/var/log/resize-apfs-helper.log`.
+
+The app has the identifier of the app installed with an Apple ID; a device has one or the
+other.
+
 ## Without DFU
 
 One app, installed with the user's Apple ID: the official [Dopamine](https://github.com/opa334/Dopamine)

@@ -14,6 +14,9 @@ final class HelperServer: @unchecked Sendable {
     let ipcDirectory: URL
     let expectedUIPath: String
     let sessionApp: Bool
+    /// The app a jailbreak's package manager installed (`--installed-app`): the user
+    /// opens it; the helper, started with the jailbreak, never does.
+    let installedApp: Bool
     /// The app without DFU: (bundle identifier, process name). It connects as root.
     let embeddedApp: (identifier: String, process: String)?
     /// The app inside Dopamine is opened after a screen restart it asked for itself.
@@ -24,11 +27,13 @@ final class HelperServer: @unchecked Sendable {
     private var wasServed = false
     private var hasServed: Bool { served.lock(); defer { served.unlock() }; return wasServed }
 
-    /// `uiPath`: the checkra1n session's app executable (already validated by
-    /// SessionTrust); nil serves only the palera1n overlay's app, as before.
+    /// `uiPath`: the checkra1n session's app executable, or with `installedApp` the
+    /// packaged app's (already validated by SessionTrust); nil serves only the
+    /// palera1n overlay's app, as before.
     init(source: DeviceSource, stateDirectory: URL, ipcDirectory: URL, executable: String, uiPath: String? = nil,
-         embeddedApp: (identifier: String, process: String)? = nil) throws {
+         installedApp: Bool = false, embeddedApp: (identifier: String, process: String)? = nil) throws {
         self.embeddedApp = embeddedApp
+        self.installedApp = installedApp && uiPath != nil
         #if os(iOS)
         guard geteuid() == 0, !source.isFixture else { throw ResizeError("The device helper must run as root and cannot use fixture mode.") }
         mobileUID = getpwnam("mobile")?.pointee.pw_uid ?? 501
@@ -39,7 +44,7 @@ final class HelperServer: @unchecked Sendable {
         #endif
         self.ipcDirectory = ipcDirectory
         expectedUIPath = uiPath ?? URL(fileURLWithPath: "/cores/binpack/Applications/palera1nLoader.app/ResizeAPFS").resolvingSymlinksInPath().path
-        sessionApp = uiPath != nil
+        sessionApp = uiPath != nil && !installedApp
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         lockFD = open(stateDirectory.appendingPathComponent("helper.lock").path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw ResizeError("Another helper owns the operation journal.") }
@@ -88,6 +93,8 @@ final class HelperServer: @unchecked Sendable {
             let opener = AppOpener(identifier: embeddedApp.identifier, processName: embeddedApp.process)
             opener.opened = { [self] in hasServed }
             opener.start()
+        } else if installedApp {
+            print("App opener: the installed app opens when the user opens it")
         } else {
             AppOpener(executable: expectedUIPath, registerWithUICache: !sessionApp).start()
         }
@@ -241,10 +248,25 @@ do {
     }
     #endif
     let session = CommandLine.arguments.contains("--session")
-    let uiPath = argument("--ui-path")
-    guard session == (uiPath != nil) || !isDevice else {
+    // --installed-app PATH: the app a jailbreak's package manager put at PATH, for
+    // a device that is jailbroken already (Device/README.md, "Jailbroken already").
+    let installedApp = argument("--installed-app")
+    guard installedApp == nil || (!session && argument("--ui-path") == nil && embeddedApp == nil) else {
+        throw ResizeError("--installed-app stands alone: not with --session, --ui-path or --embedded.")
+    }
+    let uiPath = installedApp ?? argument("--ui-path")
+    guard installedApp != nil || session == (uiPath != nil) || !isDevice else {
         throw ResizeError("--session and --ui-path belong together: a session serves exactly the app it names.")
     }
+    #if os(iOS)
+    // A boot through DFU (palera1n) with Resize APFS's own overlay brings that boot's
+    // app and helper; the packaged helper then stays idle, as the embedded one does.
+    if installedApp != nil, FileManager.default.fileExists(atPath: "/cores/binpack/usr/libexec/resize-helper") {
+        print("Resize APFS helper: this boot brings its own Resize APFS; the installed app's helper stays idle")
+        fflush(stdout)
+        while true { sleep(3600) }
+    }
+    #endif
     let fixture = argument("--fixture")
     // Nothing the helper serves works before the first unlock: its journal (if an
     // earlier helper wrote it with class C), its token and the app all need it.
@@ -258,6 +280,7 @@ do {
                                   ipcDirectory: URL(fileURLWithPath: argument("--ipc-dir") ?? "/var/run/resize-apfs"),
                                   executable: URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path,
                                   uiPath: try uiPath.map(SessionTrust.validatedUIPath),
+                                  installedApp: installedApp != nil,
                                   embeddedApp: embeddedApp)
     // --attempt-file FILE: the app's note of an attempt to get access, there while one
     // runs. Without the option (a daemon from before it) the app is opened as before.
