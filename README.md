@@ -12,9 +12,10 @@ Shrink your iPhone or iPad's storage to make room for Linux, and grow it back.
 
 ## Use
 
-You need a Mac or a Linux PC (Python 3.9+) and a USB cable. Download the
-[latest release](https://github.com/OrchardLinux/resize-apfs/releases), unzip it and
-open Terminal in the `ResizeAPFS-v…` folder. Then pick the method for your device:
+Already jailbroken? Install Resize APFS from your package manager instead: no computer
+needed ([below](#already-jailbroken)). Otherwise you need a Mac or a Linux PC (Python 3.9+)
+and a USB cable. Download the [latest release](https://github.com/OrchardLinux/resize-apfs/releases),
+unzip it and open Terminal in the `ResizeAPFS-v…` folder. Then pick the method for your device:
 
 | Method | Devices | iOS/iPadOS |
 | --- | --- | --- |
@@ -23,6 +24,7 @@ open Terminal in the `ResizeAPFS-v…` folder. Then pick the method for your dev
 | **Dopamine**, no DFU | A8 to A13 | 15.0 to 18.7.1, 26.0 to 26.0.1 |
 | | A14 and later | 15.0 to 17.3.1 |
 | **Amethyst**, no DFU | every device | 12.0 to 13.7 |
+| **Package manager**, jailbroken already | every device | 12 or later |
 
 ### Via DFU (checkra1n / palera1n)
 
@@ -75,7 +77,26 @@ iOS can't shrink while it is there. A free Apple ID signs the app for 7 days; ru
 2 again when it stops opening.
 
 Storage access comes from [Amethyst](https://github.com/staturnzz/amethyst), which the
-app carries inside.
+app carries inside. Amethyst doesn't run on a device that has another jailbreak
+installed (unc0ver, Chimera, checkra1n with Cydia): install Resize APFS from that
+jailbreak's package manager instead.
+
+### Already jailbroken
+
+For a device that has a jailbreak with a package manager (Cydia, Sileo or Zebra):
+Resize APFS uses that jailbreak's own access. No second jailbreak, and nothing of
+yours is removed.
+
+1. In your package manager, add the source
+   `https://github.com/OrchardLinux/packages/releases/download/repo-ios/`.
+2. Install **Resize APFS**. It appears on the Home Screen.
+3. Open Resize APFS. It shows your storage.
+
+On iOS 12 to 14 the package installs into the system (`iphoneos-arm`, for unc0ver,
+Chimera, Odyssey and checkra1n); on iOS 15 and later under `/var/jb` (`iphoneos-arm64`,
+for Dopamine and palera1n). Each release also has both `.deb` files to install by hand,
+with Filza or Sileo. After a restart, re-run your jailbreak as usual and open Resize
+APFS again.
 
 ### In the app
 
