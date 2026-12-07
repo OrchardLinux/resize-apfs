@@ -96,10 +96,12 @@ print('Created', archive)
 
 # Resize APFS as a jailbreak package, for a device that is jailbroken already
 # (scripts/jailbreak_package.py): both, from the two device payloads. A Debian
-# version starts with a digit, so a local "preview" build makes none.
-if args.version[0].isdigit() and (ROOT / 'out/device-ios12').is_dir():
+# version starts with a digit, so a local "preview" build makes none. The
+# release passes its tag (v0.6.0); the package's version is 0.6.0.
+deb_version = args.version.removeprefix('v')
+if deb_version[0].isdigit() and (ROOT / 'out/device-ios12').is_dir():
     import jailbreak_package
     for flavour in jailbreak_package.FLAVOURS:
-        deb = jailbreak_package.build(ROOT, flavour, args.version, output / jailbreak_package.file_name(args.version, flavour))
+        deb = jailbreak_package.build(ROOT, flavour, deb_version, output / jailbreak_package.file_name(deb_version, flavour))
         deb.with_name(deb.name + '.sha256').write_text(f'{hashlib.sha256(deb.read_bytes()).hexdigest()}  {deb.name}\n')
         print('Created', deb)
