@@ -93,3 +93,13 @@ with tempfile.TemporaryDirectory(prefix='release-', dir=ROOT / '.work') as tempo
 checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
 archive.with_name(archive.name + '.sha256').write_text(f'{checksum}  {archive.name}\n')
 print('Created', archive)
+
+# Resize APFS as a jailbreak package, for a device that is jailbroken already
+# (scripts/jailbreak_package.py): both, from the two device payloads. A Debian
+# version starts with a digit, so a local "preview" build makes none.
+if args.version[0].isdigit() and (ROOT / 'out/device-ios12').is_dir():
+    import jailbreak_package
+    for flavour in jailbreak_package.FLAVOURS:
+        deb = jailbreak_package.build(ROOT, flavour, args.version, output / jailbreak_package.file_name(args.version, flavour))
+        deb.with_name(deb.name + '.sha256').write_text(f'{hashlib.sha256(deb.read_bytes()).hexdigest()}  {deb.name}\n')
+        print('Created', deb)

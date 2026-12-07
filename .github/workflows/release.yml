@@ -150,7 +150,9 @@ jobs:
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: out/releases/*.zip
+          subject-path: |
+            out/releases/*.zip
+            out/releases/*.deb
       - name: Include attestation bundle
         if: needs.app.outputs.attest == 'true'
         env:
