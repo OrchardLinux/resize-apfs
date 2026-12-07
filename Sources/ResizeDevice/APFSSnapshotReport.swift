@@ -66,7 +66,76 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
     public var pinningSnapshot: String?
     public var volumes: [VolumeDetail]
 
-    public static func capture(partitionBytes: Int64, read: @escaping GPTImage.Reader) throws -> APFSSnapshotReport {
+    /// The transaction id of the container's newest complete, checksummed
+    /// checkpoint: the one `capture` reads from.
+    public static func checkpointXID(partitionBytes: Int64, read: @escaping GPTImage.Reader) throws -> UInt64 {
+        try checkpoint(partitionBytes: partitionBytes, read: read).nxsb.le64(16)
+    }
+
+    /// `capture`, repeated until a read is consistent: the newest checkpoint's
+    /// transaction id is noted before the read and checked again after it, and a
+    /// read counts only when both are the one it read from. iOS keeps writing
+    /// while the helper reads, and a checkpoint committed in between can leave
+    /// the read with blocks APFS has since reused: it then fails, or misses a
+    /// volume or snapshot. A consistent read that still could not parse
+    /// everything (`readIssues`) is tried again too; the last such one is
+    /// returned if no complete one comes. `open` gives the reader for each
+    /// attempt (a fresh descriptor). Throws, with the last reason, when no
+    /// attempt was consistent.
+    public static func captureConsistent(partitionBytes: Int64, attempts: Int = 4, pause: TimeInterval = 0.25,
+                                         sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                                         open: () throws -> GPTImage.Reader) throws -> (report: APFSSnapshotReport, attempts: Int) {
+        try firstConsistent(attempts: attempts, pause: pause, sleep: sleep) {
+            let read = try open()
+            let before = try checkpointXID(partitionBytes: partitionBytes, read: read)
+            let report = try capture(partitionBytes: partitionBytes, read: read)
+            let after = try checkpointXID(partitionBytes: partitionBytes, read: read)
+            return (before, report, after)
+        }
+    }
+
+    /// `captureConsistent`'s rule, for any read: `read` gives the newest checkpoint's
+    /// transaction id before, the report, and the id after.
+    static func firstConsistent(attempts: Int, pause: TimeInterval, sleep: (TimeInterval) -> Void,
+                                read: () throws -> (before: UInt64, report: APFSSnapshotReport, after: UInt64)) throws -> (report: APFSSnapshotReport, attempts: Int) {
+        var lastIssue = "no attempt was made"
+        var partial: (report: APFSSnapshotReport, attempts: Int)?
+        for attempt in 1...max(1, attempts) {
+            if attempt > 1 { sleep(pause) }
+            do {
+                let (before, report, after) = try read()
+                guard before == after, report.transactionID == before else {
+                    lastIssue = "the container committed transaction \(after) while transaction \(before) was read"
+                    continue
+                }
+                guard report.readIssues.isEmpty else {
+                    lastIssue = report.readIssues.joined(separator: "; ")
+                    partial = (report, attempt)
+                    continue
+                }
+                return (report, attempt)
+            } catch {
+                lastIssue = error.localizedDescription
+            }
+        }
+        if let partial { return partial }
+        throw ResizeError("No consistent read in \(max(1, attempts)) attempts: \(lastIssue)")
+    }
+
+    /// What this read could not parse: every volume's and snapshot's note, except
+    /// a dataless snapshot's, which is a fact about the snapshot.
+    public var readIssues: [String] {
+        volumes.flatMap { volume in
+            (volume.parseNote.map { ["\(volume.name): \($0)"] } ?? [])
+                + volume.snapshots.compactMap { snapshot in
+                    snapshot.parseNote.flatMap { $0 == Self.datalessNote ? nil : "\(volume.name) \(snapshot.name): \($0)" }
+                }
+        }
+    }
+
+    static let datalessNote = "dataless snapshot (extentref_tree_oid == 0)"
+
+    private static func checkpoint(partitionBytes: Int64, read: @escaping GPTImage.Reader) throws -> (blockSize: Int64, nxsb: Data) {
         let prefix = try read(0, 4096)
         guard prefix.count == 4096, prefix[32..<36] == Data("NXSB".utf8) else {
             throw ResizeError("The APFS container superblock is not recognizable.")
@@ -114,7 +183,11 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
         else {
             throw ResizeError("Could not establish a complete, checksummed APFS checkpoint.")
         }
+        return (blockSize, nxsb)
+    }
 
+    public static func capture(partitionBytes: Int64, read: @escaping GPTImage.Reader) throws -> APFSSnapshotReport {
+        let (blockSize, nxsb) = try checkpoint(partitionBytes: partitionBytes, read: read)
         let blockCount = Int64(nxsb.le64(40))
         let xid = nxsb.le64(16)
         let containerID = bigEndianUUID(nxsb, at: 72)
@@ -142,10 +215,13 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
 
             guard let fsPaddr = try lookupOmap(reader: reader, treeRootPaddr: containerOmapTreeOID,
                                                oid: fsOID, maxXID: xid) else {
-                continue
+                // The superblock lists the volume, so a complete checkpoint maps it.
+                throw ResizeError("Volume \(fsOID) has no entry in the container object map.")
             }
             let apsb = try reader.readBlock(fsPaddr)
-            guard apsb.count >= 976, apsb[32..<36] == Data("APSB".utf8) else { continue }
+            guard apsb.count >= 976, apsb[32..<36] == Data("APSB".utf8) else {
+                throw ResizeError("Volume \(fsOID)'s superblock is not recognizable.")
+            }
 
             let allocBlocks = apsb.le64(88)
             let extentrefTreeType = apsb.le32(120)
@@ -200,10 +276,17 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
             }
 
             var snapDetails: [SnapshotDetail] = []
+            if numSnapshots > 0, resolveTreePaddr(snapMetaTreeOID, snapMetaTreeType) == nil {
+                volParseNote = [volParseNote, "Could not resolve the snapshot metadata tree."].compactMap { $0 }.joined(separator: " ")
+            }
             if numSnapshots > 0, let snapTreePaddr = resolveTreePaddr(snapMetaTreeOID, snapMetaTreeType) {
-                let rawSnaps = (try? collectSnapshotMetadata(reader: reader, rootPaddr: snapTreePaddr,
+                let collected = try? collectSnapshotMetadata(reader: reader, rootPaddr: snapTreePaddr,
                                                              isPhysical: (snapMetaTreeType & 0x4000_0000) != 0,
-                                                             volOmapTreeOID: volOmapTreeOID, maxXID: xid)) ?? []
+                                                             volOmapTreeOID: volOmapTreeOID, maxXID: xid)
+                if collected == nil {
+                    volParseNote = [volParseNote, "Could not read the snapshot metadata tree."].compactMap { $0 }.joined(separator: " ")
+                }
+                let rawSnaps = collected ?? []
                 for raw in rawSnaps.sorted(by: { $0.xid < $1.xid }) {
                     let extType = raw.extentrefTreeType != 0 ? raw.extentrefTreeType : extentrefTreeType
                     var extMin: UInt64?
@@ -212,7 +295,7 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
                     var nodeCount = 0
                     var snapNote: String?
                     if raw.extentrefTreeOID == 0 {
-                        snapNote = "dataless snapshot (extentref_tree_oid == 0)"
+                        snapNote = datalessNote
                     } else if let extPaddr = resolveTreePaddr(raw.extentrefTreeOID, extType) {
                         if let stats = try? analyzeExtentrefTree(reader: reader, rootPaddr: extPaddr,
                                                                  isPhysical: (extType & 0x4000_0000) != 0,

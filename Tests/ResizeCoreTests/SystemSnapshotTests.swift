@@ -203,4 +203,85 @@ final class SystemSnapshotTests: XCTestCase {
         XCTAssertTrue(text.contains("orig-fs  -  holds 0 GB"), text)
         XCTAssertTrue(text.contains("Data  (none)"), text)
     }
+
+    // MARK: tools#186: one consistent read, and the one reason a snapshot stays
+
+    /// iPhone 6 Plus, iOS 12.4.8, checkra1n (tools#186): the first read found orig-fs
+    /// removable, the check before removing it didn't. Every refusal now says why.
+    func testEachRefusalNamesItsOneReason() throws {
+        let unread = try originalState(report: nil, minimumBytes: minimum)
+        XCTAssertEqual(unread.reason, "Its metadata could not be read: no report.")
+        let noted = try XCTUnwrap(SystemSnapshots.state(mounted: ["orig-fs"], report: nil, reportNote: "No consistent read in 4 attempts: x",
+                                                        minimumBytes: minimum))
+        XCTAssertEqual(noted.reason, "Its metadata could not be read: No consistent read in 4 attempts: x.")
+        let boots = report([volume("System", role: 1, oid: 1, live: 1, snapshots: [snap("orig-fs", tidemark: 2, rootTo: true)])])
+        XCTAssertEqual(try originalState(report: boots, minimumBytes: minimum).reason, "iOS boots from orig-fs (the volume's boot marker names it).")
+        let reverts = report([volume("System", role: 1, oid: 1, live: 1, snapshots: [snap("orig-fs", tidemark: 2, revertTo: true)])])
+        XCTAssertEqual(try originalState(report: reverts, minimumBytes: minimum).reason, "iOS would revert to orig-fs (the volume's revert marker names it).")
+        var missing = volume("System", role: 1, oid: 1, live: 1, snapshots: [])
+        missing.parseNote = "Could not read the snapshot metadata tree."
+        XCTAssertEqual(try originalState(report: report([missing]), minimumBytes: minimum).reason,
+                       "The on-disk metadata does not list orig-fs (System: Could not read the snapshot metadata tree.).")
+        let twice = report([volume("A", role: 0, oid: 1, live: 1, snapshots: [snap("orig-fs", tidemark: 2)]),
+                            volume("B", role: 0, oid: 2, live: 1, snapshots: [snap("orig-fs", tidemark: 2)])])
+        XCTAssertEqual(try originalState(report: twice, minimumBytes: minimum).reason, "The on-disk metadata lists orig-fs on 2 volumes.")
+        let fine = report([volume("System", role: 1, oid: 1, live: 1, snapshots: [snap("orig-fs", tidemark: 2)])])
+        let removable = try originalState(report: fine, minimumBytes: minimum)
+        XCTAssertTrue(removable.removable); XCTAssertNil(removable.reason)
+    }
+
+    func testAReadDuringACommitIsReadAgain() throws {
+        var reads: [(UInt64, UInt64)] = [(41, 42), (42, 42)]
+        var pauses = 0
+        let result = try APFSSnapshotReport.firstConsistent(attempts: 4, pause: 0.25, sleep: { _ in pauses += 1 }) {
+            let (before, after) = reads.removeFirst()
+            var r = report([])
+            r.transactionID = before
+            return (before, r, after)
+        }
+        XCTAssertEqual(result.attempts, 2); XCTAssertEqual(result.report.transactionID, 42); XCTAssertEqual(pauses, 1)
+    }
+
+    func testAReadThatParsedPartlyIsReadAgainAndKeptOnlyAsTheLastResort() throws {
+        var broken = volume("System", role: 1, oid: 1, live: 1, snapshots: [])
+        broken.parseNote = "Could not read the snapshot metadata tree."
+        var attempt = 0
+        let partial = try APFSSnapshotReport.firstConsistent(attempts: 3, pause: 0, sleep: { _ in }) {
+            attempt += 1
+            return (1, report([broken]), 1)
+        }
+        XCTAssertEqual(attempt, 3); XCTAssertEqual(partial.attempts, 3); XCTAssertEqual(partial.report.readIssues.count, 1)
+        attempt = 0
+        let whole = try APFSSnapshotReport.firstConsistent(attempts: 3, pause: 0, sleep: { _ in }) {
+            attempt += 1
+            return (1, attempt == 1 ? report([broken]) : report([]), 1)
+        }
+        XCTAssertEqual(whole.attempts, 2); XCTAssertTrue(whole.report.readIssues.isEmpty)
+    }
+
+    func testNoConsistentReadThrowsTheLastReason() {
+        XCTAssertThrowsError(try APFSSnapshotReport.firstConsistent(attempts: 2, pause: 0, sleep: { _ in }) {
+            var r = report([]); r.transactionID = 5
+            return (5, r, 6)
+        }) { error in
+            XCTAssertEqual(error.localizedDescription, "No consistent read in 2 attempts: the container committed transaction 6 while transaction 5 was read")
+        }
+    }
+
+    func testTheLogShowsEverySnapshotsMarkersAndNotes() {
+        var system = volume("System", role: 1, oid: 1, live: 1, snapshots: [snap("orig-fs", tidemark: 2, revertTo: true),
+                                                                          snap("com.apple.os.update-8F2A", tidemark: 3, note: "failed to walk snapshot extentref_tree")])
+        system.roleName = "System"; system.revertToXID = 7
+        let r = report([system])
+        let state = SystemSnapshots.state(mounted: ["orig-fs"], report: r, minimumBytes: minimum)
+        let lines = SystemSnapshots.describe(.success((r, 2)), state: state)
+        XCTAssertEqual(lines, [
+            "snapshots: read transaction 1 in 2 attempts",
+            "snapshots: volume System (System) root_to 0 revert_to 7",
+            "snapshots:   orig-fs xid 7 boots from false reverts to true",
+            "snapshots:   com.apple.os.update-8F2A xid 7 boots from false reverts to false, note: failed to walk snapshot extentref_tree",
+            "snapshots: orig-fs present true removable false: iOS would revert to orig-fs (the volume's revert marker names it).",
+        ])
+        XCTAssertEqual(SystemSnapshots.describe(.failure(ResizeError("bad")), state: nil), ["snapshots: on-disk metadata unreadable: bad"])
+    }
 }

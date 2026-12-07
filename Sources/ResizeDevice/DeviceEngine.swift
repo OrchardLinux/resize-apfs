@@ -39,6 +39,8 @@ public final class DeviceEngine: @unchecked Sendable {
     /// Runs just before the restart that follows a rename (the session takes its app
     /// off the Home Screen, which would not open without checkra1n).
     public var beforeRestart: (() -> Void)?
+    /// Diagnostic lines for the helper's own log (each snapshot check, with what it read).
+    public var log: ((String) -> Void)?
 
     public init(source: DeviceSource, directory: URL, executable: String) throws {
         self.source = source; self.directory = directory; self.executable = executable
@@ -88,7 +90,7 @@ public final class DeviceEngine: @unchecked Sendable {
         let result: Result<DeviceInspection, Error>
         do {
             var latest = try DeviceInspector.inspect(source, queryMinimum: flags.minimum)
-            if flags.snapshots { SystemSnapshots.fill(source, &latest) }
+            if flags.snapshots { SystemSnapshots.fill(source, &latest, log: log) }
             result = .success(latest)
         } catch { result = .failure(error) }
         sync {
@@ -246,7 +248,7 @@ public final class DeviceEngine: @unchecked Sendable {
         defer { sync { snapshotting = false } }
         let source = source
         var fresh = try DeviceInspector.inspect(source)
-        SystemSnapshots.fill(source, &fresh)
+        SystemSnapshots.fill(source, &fresh, log: log)
         guard fresh.layout.revision == request.revision else { throw ResizeError("Storage changed. Inspect it again; the snapshot was not renamed.") }
         guard let system = fresh.layout.systemSnapshot, system.renamable, system.name == request.name else {
             throw ResizeError("iOS no longer runs from \(request.name). Nothing was renamed.")
@@ -302,7 +304,7 @@ public final class DeviceEngine: @unchecked Sendable {
         defer { sync { snapshotting = false } }
         let source = source
         var fresh = try DeviceInspector.inspect(source)
-        SystemSnapshots.fill(source, &fresh)
+        SystemSnapshots.fill(source, &fresh, log: log)
         guard fresh.layout.revision == request.revision else { throw ResizeError("Storage changed. Inspect it again; the snapshot was not changed.") }
         guard let system = fresh.layout.systemSnapshot, system.name == request.name else {
             throw ResizeError("The snapshot \(request.name) could not be checked. It was not changed.")
@@ -317,7 +319,7 @@ public final class DeviceEngine: @unchecked Sendable {
         if remove {
             guard system.present else { throw ResizeError("There is no snapshot \(system.name) to remove.") }
             guard system.removable else {
-                throw ResizeError("iOS boots from or would revert to \(system.name), or its metadata could not be confirmed. It was not removed.")
+                throw ResizeError("\(system.reason ?? "\(system.name) could not be confirmed as removable.") It was not removed.")
             }
             status = raf_delete_snapshot(SystemSnapshots.mount, system.name)
         } else {
@@ -330,7 +332,7 @@ public final class DeviceEngine: @unchecked Sendable {
         // The snapshot changed what APFS can shrink to: ask again.
         DeviceInspector.forgetMinimum()
         var after = try DeviceInspector.inspect(source)
-        SystemSnapshots.fill(source, &after)
+        SystemSnapshots.fill(source, &after, log: log)
         return try sync {
             systemSnapshot = after.layout.systemSnapshot; snapshotVolumes = after.layout.snapshotVolumes; snapshotScannedAt = Date()
             accept(after)

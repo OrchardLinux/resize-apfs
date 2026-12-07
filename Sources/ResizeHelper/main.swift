@@ -44,6 +44,8 @@ final class HelperServer: @unchecked Sendable {
         lockFD = open(stateDirectory.appendingPathComponent("helper.lock").path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw ResizeError("Another helper owns the operation journal.") }
         engine = try DeviceEngine(source: source, directory: stateDirectory, executable: executable)
+        // Each snapshot check, with what it read, for a diagnosis from the log alone.
+        engine.log = { fputs("Resize APFS helper: \($0)\n", stderr) }
         if sessionApp {
             // Without checkra1n the app would not open: it leaves the Home Screen
             // before the restart, and the next session puts it back.

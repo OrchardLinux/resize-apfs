@@ -56,7 +56,8 @@ public struct SystemSnapshot: Codable, Equatable, Sendable {
     public var name: String
     /// Whether the snapshot currently exists. Without it the app offers to take one.
     public var present: Bool
-    /// False when iOS boots from it or would revert to it; such a snapshot is never removed.
+    /// False when iOS boots from it or would revert to it, or its metadata could not
+    /// be read; such a snapshot is never removed (`reason` says which).
     public var removable: Bool
     /// How much it raises APFS's minimum size, estimated from the on-disk metadata.
     public var heldBytes: Int64?
@@ -66,10 +67,14 @@ public struct SystemSnapshot: Codable, Equatable, Sendable {
     public var mountedAsSystem: Bool?
     /// Renamed to orig-fs; the device restarts in a moment.
     public var restartPending: Bool?
+    /// Why a present snapshot is not removable, as one sentence: iOS runs from it,
+    /// boots from it, would revert to it, or its metadata could not be read (with
+    /// what failed). Absent when it is removable or not there.
+    public var reason: String?
     public init(name: String = "orig-fs", present: Bool, removable: Bool, heldBytes: Int64? = nil,
-                mountedAsSystem: Bool? = nil, restartPending: Bool? = nil) {
+                mountedAsSystem: Bool? = nil, restartPending: Bool? = nil, reason: String? = nil) {
         self.name = name; self.present = present; self.removable = removable; self.heldBytes = heldBytes
-        self.mountedAsSystem = mountedAsSystem; self.restartPending = restartPending
+        self.mountedAsSystem = mountedAsSystem; self.restartPending = restartPending; self.reason = reason
     }
     /// What the app offers to rename and restart: iOS's update snapshot that iOS runs from.
     public var renamable: Bool { present && mountedAsSystem == true && restartPending != true && name.hasPrefix(Self.updatePrefix) }
