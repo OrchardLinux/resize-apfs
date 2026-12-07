@@ -194,15 +194,17 @@ public enum SystemSnapshots {
         inspection.layout.systemSnapshot = nil
         inspection.layout.snapshotVolumes = nil
         guard applicable, !source.isFixture, let names = mounted() else { return }
-        let outcome = Result { try report(source, inspection) }
-        let report = try? outcome.get().report
-        let note: String?
-        if case .failure(let error) = outcome { note = error.localizedDescription } else { note = nil }
+        let outcome = Result { try Self.report(source, inspection) }
+        let read: APFSSnapshotReport?, note: String?
+        switch outcome {
+        case .success(let result): read = result.report; note = nil
+        case .failure(let error): read = nil; note = error.localizedDescription
+        }
         let minimum = inspection.layout.minimumContainerBytes, used = inspection.layout.allocatedBytes
-        let snapshot = state(mounted: names, root: rootSnapshot(), boot: bootSnapshot(), report: report, reportNote: note,
+        let snapshot = state(mounted: names, root: rootSnapshot(), boot: bootSnapshot(), report: read, reportNote: note,
                              minimumBytes: minimum, allocatedBytes: used)
         inspection.layout.systemSnapshot = snapshot
-        inspection.layout.snapshotVolumes = report.map { volumes($0, minimumBytes: minimum, allocatedBytes: used) }
+        inspection.layout.snapshotVolumes = read.map { volumes($0, minimumBytes: minimum, allocatedBytes: used) }
         if let log { describe(outcome, state: snapshot).forEach(log) }
     }
 
