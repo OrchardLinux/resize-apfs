@@ -55,34 +55,47 @@ public enum SystemSnapshots {
     /// as orig-fs: iOS then boots the live volume, as after a rename to orig-fs.
     /// nil when there is nothing to manage: an update snapshot is listed, but which
     /// one iOS runs from is unknown, and taking orig-fs beside it frees nothing.
+    /// `reportNote`: why there is no report, where it could not be read.
     public static func state(mounted: [String], root: String? = nil, boot: String? = nil, report: APFSSnapshotReport?,
-                             minimumBytes: Int64?, allocatedBytes: Int64? = nil) -> SystemSnapshot? {
+                             reportNote: String? = nil, minimumBytes: Int64?, allocatedBytes: Int64? = nil) -> SystemSnapshot? {
         if let update = running(mounted: mounted, root: root, boot: boot), root?.isEmpty != false {
-            guard let report, let (volume, snapshot) = located(update, in: report) else {
-                return SystemSnapshot(name: update, present: true, removable: false)
-            }
-            return SystemSnapshot(name: update, present: true, removable: !snapshot.isRootTo && !snapshot.isRevertTo,
-                                  heldBytes: heldBytes(by: snapshot, in: volume, report: report, minimumBytes: minimumBytes,
-                                                       allocatedBytes: allocatedBytes))
+            return checked(update, report: report, reportNote: reportNote, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes)
         }
         if let root = running(mounted: mounted, root: root, boot: boot) {
             let held = report.flatMap { report in
                 located(root, in: report).flatMap { heldBytes(by: $0.1, in: $0.0, report: report, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes) }
             }
-            return SystemSnapshot(name: root, present: true, removable: false, heldBytes: held, mountedAsSystem: true)
+            return SystemSnapshot(name: root, present: true, removable: false, heldBytes: held, mountedAsSystem: true,
+                                  reason: "iOS runs from \(root).")
         }
         guard mounted.contains(name) else {
             if mounted.contains(where: { $0.hasPrefix(SystemSnapshot.updatePrefix) }) { return nil }
             return SystemSnapshot(name: name, present: false, removable: false)
         }
-        guard let report else { return SystemSnapshot(name: name, present: true, removable: false) }
-        guard let (volume, snapshot) = located(name, in: report) else {
-            return SystemSnapshot(name: name, present: true, removable: false)
+        return checked(name, report: report, reportNote: reportNote, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes)
+    }
+
+    /// A listed snapshot iOS doesn't run from, by the on-disk metadata: removable only
+    /// when it is found on one system volume and neither marker points at it; else
+    /// `reason` names the one thing that keeps it.
+    static func checked(_ snapshotName: String, report: APFSSnapshotReport?, reportNote: String?,
+                        minimumBytes: Int64?, allocatedBytes: Int64?) -> SystemSnapshot {
+        guard let report else {
+            return SystemSnapshot(name: snapshotName, present: true, removable: false,
+                                  reason: "Its metadata could not be read: \(reportNote ?? "no report").")
         }
-        let removable = !snapshot.isRootTo && !snapshot.isRevertTo
-        return SystemSnapshot(name: name, present: true, removable: removable,
-                              heldBytes: heldBytes(by: snapshot, in: volume, report: report, minimumBytes: minimumBytes,
-                                                   allocatedBytes: allocatedBytes))
+        guard let (volume, snapshot) = located(snapshotName, in: report) else {
+            let holders = report.volumes.filter { $0.snapshots.contains { $0.name == snapshotName } }.count
+            var reason = holders == 0 ? "The on-disk metadata does not list \(snapshotName)"
+                                      : "The on-disk metadata lists \(snapshotName) on \(holders) volumes"
+            let issues = report.readIssues
+            reason += issues.isEmpty ? "." : " (\(issues.joined(separator: "; ")))."
+            return SystemSnapshot(name: snapshotName, present: true, removable: false, reason: reason)
+        }
+        let held = heldBytes(by: snapshot, in: volume, report: report, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes)
+        let reason = snapshot.isRootTo ? "iOS boots from \(snapshotName) (the volume's boot marker names it)."
+            : snapshot.isRevertTo ? "iOS would revert to \(snapshotName) (the volume's revert marker names it)." : nil
+        return SystemSnapshot(name: snapshotName, present: true, removable: reason == nil, heldBytes: held, reason: reason)
     }
 
     /// The snapshot iOS runs from: the one statfs names for / (palera1n), or else
@@ -134,27 +147,65 @@ public enum SystemSnapshots {
         return max(0, minimumBytes - without)
     }
 
-    /// The on-disk report for the container in `inspection`'s APFS partition.
-    public static func report(_ source: DeviceSource, _ inspection: DeviceInspection) throws -> APFSSnapshotReport {
-        let disk = try RawDisk(source)
+    /// The on-disk report for the container in `inspection`'s APFS partition: read
+    /// uncached, and again until one read is consistent (`captureConsistent`).
+    public static func report(_ source: DeviceSource, _ inspection: DeviceInspection) throws -> (report: APFSSnapshotReport, attempts: Int) {
         let partition = inspection.layout.apfs
-        let bytes = partition.blocks * disk.sectorSize
-        return try APFSSnapshotReport.capture(partitionBytes: bytes) { offset, length in
-            guard offset >= 0, offset <= bytes - Int64(length) else { throw ResizeError("APFS metadata exceeds its backing partition.") }
-            return try disk.read(partition.firstLBA * disk.sectorSize + offset, length)
+        let probe = try RawDisk(source, uncached: true)
+        let bytes = partition.blocks * probe.sectorSize
+        return try APFSSnapshotReport.captureConsistent(partitionBytes: bytes) {
+            let disk = try RawDisk(source, uncached: true)
+            return { offset, length in
+                guard offset >= 0, offset <= bytes - Int64(length) else { throw ResizeError("APFS metadata exceeds its backing partition.") }
+                return try disk.read(partition.firstLBA * disk.sectorSize + offset, length)
+            }
         }
+    }
+
+    /// Lines for the helper's log: the read, and every volume's snapshots with both
+    /// markers and any parse note, enough to tell from the log alone why a snapshot
+    /// was or wasn't removable.
+    public static func describe(_ outcome: Result<(report: APFSSnapshotReport, attempts: Int), Error>, state: SystemSnapshot?) -> [String] {
+        var lines: [String] = []
+        switch outcome {
+        case .failure(let error):
+            lines.append("snapshots: on-disk metadata unreadable: \(error.localizedDescription)")
+        case .success(let (report, attempts)):
+            lines.append("snapshots: read transaction \(report.transactionID) in \(attempts) attempt\(attempts == 1 ? "" : "s")")
+            for volume in report.volumes {
+                lines.append("snapshots: volume \(volume.name) (\(volume.roleName)) root_to \(volume.rootToXID) revert_to \(volume.revertToXID)"
+                             + (volume.parseNote.map { ", note: \($0)" } ?? ""))
+                for snapshot in volume.snapshots {
+                    lines.append("snapshots:   \(snapshot.name) xid \(snapshot.xid) boots from \(snapshot.isRootTo) reverts to \(snapshot.isRevertTo)"
+                                 + (snapshot.parseNote.map { ", note: \($0)" } ?? ""))
+                }
+            }
+        }
+        if let state {
+            lines.append("snapshots: \(state.name) present \(state.present) removable \(state.removable)" + (state.reason.map { ": \($0)" } ?? ""))
+        }
+        return lines
     }
 
     /// Sets orig-fs's state and the list of every volume's snapshots on a fresh
     /// inspection; leaves both nil where there is nothing to manage.
-    public static func fill(_ source: DeviceSource, _ inspection: inout DeviceInspection) {
+    /// `log` gets `describe`'s lines.
+    public static func fill(_ source: DeviceSource, _ inspection: inout DeviceInspection, log: ((String) -> Void)? = nil) {
         inspection.layout.systemSnapshot = nil
         inspection.layout.snapshotVolumes = nil
         guard applicable, !source.isFixture, let names = mounted() else { return }
-        let report = try? report(source, inspection)
+        let outcome = Result { try Self.report(source, inspection) }
+        let read: APFSSnapshotReport?, note: String?
+        switch outcome {
+        case .success(let result): read = result.report; note = nil
+        case .failure(let error): read = nil; note = error.localizedDescription
+        }
         let minimum = inspection.layout.minimumContainerBytes, used = inspection.layout.allocatedBytes
-        inspection.layout.systemSnapshot = state(mounted: names, root: rootSnapshot(), boot: bootSnapshot(), report: report, minimumBytes: minimum, allocatedBytes: used)
-        inspection.layout.snapshotVolumes = report.map { volumes($0, minimumBytes: minimum, allocatedBytes: used) }
+        let snapshot = state(mounted: names, root: rootSnapshot(), boot: bootSnapshot(), report: read, reportNote: note,
+                             minimumBytes: minimum, allocatedBytes: used)
+        inspection.layout.systemSnapshot = snapshot
+        inspection.layout.snapshotVolumes = read.map { volumes($0, minimumBytes: minimum, allocatedBytes: used) }
+        if let log { describe(outcome, state: snapshot).forEach(log) }
     }
 
     /// Every volume and its snapshots, for Technical details.

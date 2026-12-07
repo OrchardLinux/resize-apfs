@@ -19,9 +19,17 @@ public final class RawDisk {
     public let source: DeviceSource
     public let sectorSize: Int64
     public let totalBlocks: Int64
-    public init(_ source: DeviceSource) throws {
+    /// `uncached`: read the disk's character device (/dev/rdisk0) where there is one.
+    /// The block device goes through the kernel's buffer cache, which APFS's own
+    /// writes don't go through: a block read earlier can come back as it was then.
+    /// APFS metadata read while iOS runs needs what is on the disk now.
+    public init(_ source: DeviceSource, uncached: Bool = false) throws {
         self.source = source
-        let descriptor = raf_open_read(source.path, source.isFixture ? 1 : 0)
+        var descriptor: Int32 = -1
+        if uncached, !source.isFixture, source.path.hasPrefix("/dev/disk") {
+            descriptor = raf_open_read("/dev/r" + source.path.dropFirst(5), 0)
+        }
+        if descriptor < 0 { descriptor = raf_open_read(source.path, source.isFixture ? 1 : 0) }
         guard descriptor >= 0 else { throw ResizeError("Cannot open the selected disk read-only: \(String(cString: strerror(errno))).") }
         do {
             if let sector = source.fixtureSectorSize {
