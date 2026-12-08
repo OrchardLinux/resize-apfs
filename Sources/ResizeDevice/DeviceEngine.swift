@@ -304,7 +304,9 @@ public final class DeviceEngine: @unchecked Sendable {
         defer { sync { snapshotting = false } }
         let source = source
         var fresh = try DeviceInspector.inspect(source)
-        SystemSnapshots.fill(source, &fresh, log: log)
+        // Only the removal decision reads uncached and consistently: a buffered read can
+        // show stale metadata and refuse a removable orig-fs (tools#186).
+        SystemSnapshots.fill(source, &fresh, consistent: remove, log: log)
         guard fresh.layout.revision == request.revision else { throw ResizeError("Storage changed. Inspect it again; the snapshot was not changed.") }
         guard let system = fresh.layout.systemSnapshot, system.name == request.name else {
             throw ResizeError("The snapshot \(request.name) could not be checked. It was not changed.")
