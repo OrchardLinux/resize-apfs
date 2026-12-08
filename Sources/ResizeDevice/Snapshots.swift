@@ -147,10 +147,24 @@ public enum SystemSnapshots {
         return max(0, minimumBytes - without)
     }
 
-    /// The on-disk report for the container in `inspection`'s APFS partition: read
-    /// uncached, and again until one read is consistent (`captureConsistent`).
-    public static func report(_ source: DeviceSource, _ inspection: DeviceInspection) throws -> (report: APFSSnapshotReport, attempts: Int) {
+    /// The on-disk report for the container in `inspection`'s APFS partition.
+    /// `consistent`: read uncached, and again until one read is consistent
+    /// (`captureConsistent`); else one read through the buffered block device.
+    public static func report(_ source: DeviceSource, _ inspection: DeviceInspection,
+                              consistent: Bool = false) throws -> (report: APFSSnapshotReport, attempts: Int) {
         let partition = inspection.layout.apfs
+        // The periodic check reads through the buffer cache, as through tools 0.3.20: repeated
+        // uncached walks of every snapshot's tree right after start restarted an iPhone 6 Plus
+        // on iOS 12.4.8 (tools#204).
+        guard consistent else {
+            let disk = try RawDisk(source)
+            let bytes = partition.blocks * disk.sectorSize
+            let report = try APFSSnapshotReport.capture(partitionBytes: bytes) { offset, length in
+                guard offset >= 0, offset <= bytes - Int64(length) else { throw ResizeError("APFS metadata exceeds its backing partition.") }
+                return try disk.read(partition.firstLBA * disk.sectorSize + offset, length)
+            }
+            return (report, 1)
+        }
         let probe = try RawDisk(source, uncached: true)
         let bytes = partition.blocks * probe.sectorSize
         return try APFSSnapshotReport.captureConsistent(partitionBytes: bytes) {
@@ -189,12 +203,13 @@ public enum SystemSnapshots {
 
     /// Sets orig-fs's state and the list of every volume's snapshots on a fresh
     /// inspection; leaves both nil where there is nothing to manage.
-    /// `log` gets `describe`'s lines.
-    public static func fill(_ source: DeviceSource, _ inspection: inout DeviceInspection, log: ((String) -> Void)? = nil) {
+    /// `log` gets `describe`'s lines. `consistent`: as for `report`.
+    public static func fill(_ source: DeviceSource, _ inspection: inout DeviceInspection, consistent: Bool = false,
+                            log: ((String) -> Void)? = nil) {
         inspection.layout.systemSnapshot = nil
         inspection.layout.snapshotVolumes = nil
         guard applicable, !source.isFixture, let names = mounted() else { return }
-        let outcome = Result { try Self.report(source, inspection) }
+        let outcome = Result { try Self.report(source, inspection, consistent: consistent) }
         let read: APFSSnapshotReport?, note: String?
         switch outcome {
         case .success(let result): read = result.report; note = nil
