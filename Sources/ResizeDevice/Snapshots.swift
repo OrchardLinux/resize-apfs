@@ -62,10 +62,10 @@ public enum SystemSnapshots {
             return checked(update, report: report, reportNote: reportNote, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes)
         }
         if let root = running(mounted: mounted, root: root, boot: boot) {
-            let held = report.flatMap { report in
-                located(root, in: report).flatMap { heldBytes(by: $0.1, in: $0.0, report: report, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes) }
-            }
-            return SystemSnapshot(name: root, present: true, removable: false, heldBytes: held, mountedAsSystem: true,
+            let found = report.flatMap { report in located(root, in: report).map { (report, $0.0, $0.1) } }
+            let held = found.flatMap { heldBytes(by: $0.2, in: $0.1, report: $0.0, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes) }
+            return SystemSnapshot(name: root, present: true, removable: false, heldBytes: held,
+                                  exclusiveBytes: found.flatMap { exclusiveBytes(of: $0.2, report: $0.0) }, mountedAsSystem: true,
                                   reason: "iOS runs from \(root).")
         }
         guard mounted.contains(name) else {
@@ -95,7 +95,13 @@ public enum SystemSnapshots {
         let held = heldBytes(by: snapshot, in: volume, report: report, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes)
         let reason = snapshot.isRootTo ? "iOS boots from \(snapshotName) (the volume's boot marker names it)."
             : snapshot.isRevertTo ? "iOS would revert to \(snapshotName) (the volume's revert marker names it)." : nil
-        return SystemSnapshot(name: snapshotName, present: true, removable: reason == nil, heldBytes: held, reason: reason)
+        return SystemSnapshot(name: snapshotName, present: true, removable: reason == nil, heldBytes: held,
+                              exclusiveBytes: exclusiveBytes(of: snapshot, report: report), reason: reason)
+    }
+
+    /// The bytes only this snapshot uses, where the report counted them.
+    static func exclusiveBytes(of snapshot: APFSSnapshotReport.SnapshotDetail, report: APFSSnapshotReport) -> Int64? {
+        snapshot.exclusiveBlocks.map { Int64(clamping: $0) * report.blockSize }
     }
 
     /// The snapshot iOS runs from: the one statfs names for / (palera1n), or else
@@ -125,10 +131,13 @@ public enum SystemSnapshots {
     ///
     /// Without it, the limit is the highest block any other snapshot keeps (a
     /// snapshot's blocks stay where they are) and at least what the container
-    /// uses (`allocatedBytes`), packed from the start: a shrink moves live data
-    /// down, so the highest live block is no limit. Counting it was the error
-    /// that put orig-fs at 0.1 GB on a J86 where removing it lowered iOS's
-    /// minimum from 31.75 to 17.34 GB (resize-apfs#11). Without
+    /// uses without it, packed from the start: a shrink moves live data down, so
+    /// the highest live block is no limit. Counting it was the error that put
+    /// orig-fs at 0.1 GB on a J86 where removing it lowered iOS's minimum from
+    /// 31.75 to 17.34 GB (resize-apfs#11). What the container uses without it is
+    /// `allocatedBytes` less the blocks only it uses (`exclusiveBlocks`), which
+    /// `allocatedBytes` counts too; where those weren't counted, all of
+    /// `allocatedBytes`, which understates what it holds. Without
     /// `allocatedBytes`, the highest live block stands in for it.
     static func heldBytes(by snapshot: APFSSnapshotReport.SnapshotDetail, in volume: APFSSnapshotReport.VolumeDetail,
                           report: APFSSnapshotReport, minimumBytes: Int64?, allocatedBytes: Int64? = nil) -> Int64? {
@@ -139,12 +148,23 @@ public enum SystemSnapshots {
             live += [candidate.liveExtentMaxBlock, candidate.liveOmapMaxBlock].compactMap { $0 }
             snapshots += candidate.snapshots.filter { !(candidate.fsOID == volume.fsOID && $0.name == snapshot.name) }.map(\.effectiveTidemarkBlock)
         }
-        let used: UInt64? = allocatedBytes.map { UInt64(max(0, $0) / report.blockSize) } ?? live.max()
+        let used: UInt64? = allocatedBytes.map { UInt64(max(0, $0) / report.blockSize) - min(UInt64(max(0, $0) / report.blockSize), snapshot.exclusiveBlocks ?? 0) } ?? live.max()
         guard let rest = (snapshots + [used ?? 0]).max(), rest > 0 else { return nil }
         guard snapshot.effectiveTidemarkBlock > rest else { return 0 }
         let without = APFSSnapshotReport.estimateMinimumBytes(tidemarkBlocks: Int64(rest), totalBlocks: report.blockCount,
                                                              blockSize: report.blockSize, maxFileSystems: report.maxFileSystems)
         return max(0, minimumBytes - without)
+    }
+
+    /// True once `listed` says the snapshot is gone, asking up to `attempts` times,
+    /// `pause` apart; false if it is still listed after the last.
+    static func waitUntilGone(attempts: Int, pause: TimeInterval, sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                              listed: () -> Bool) -> Bool {
+        for attempt in 1...max(1, attempts) {
+            if attempt > 1 { sleep(pause) }
+            if !listed() { return true }
+        }
+        return false
     }
 
     /// The on-disk report for the container in `inspection`'s APFS partition.

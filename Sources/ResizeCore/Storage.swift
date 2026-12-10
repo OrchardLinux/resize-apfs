@@ -61,6 +61,11 @@ public struct SystemSnapshot: Codable, Equatable, Sendable {
     public var removable: Bool
     /// How much it raises APFS's minimum size, estimated from the on-disk metadata.
     public var heldBytes: Int64?
+    /// The blocks only this snapshot uses (no file of the live file system shares
+    /// them), counted from the on-disk metadata: at least what removing it frees.
+    /// Absent where they could not be counted (a younger snapshot of the volume, or
+    /// a tree that could not be read completely).
+    public var exclusiveBytes: Int64?
     /// iOS runs from this snapshot (a stock checkra1n boot mounts / from iOS's update
     /// snapshot). It is never removed or taken; it is renamed to orig-fs and the device
     /// restarts, after which it can be removed. Absent: not the case.
@@ -71,9 +76,10 @@ public struct SystemSnapshot: Codable, Equatable, Sendable {
     /// boots from it, would revert to it, or its metadata could not be read (with
     /// what failed). Absent when it is removable or not there.
     public var reason: String?
-    public init(name: String = "orig-fs", present: Bool, removable: Bool, heldBytes: Int64? = nil,
+    public init(name: String = "orig-fs", present: Bool, removable: Bool, heldBytes: Int64? = nil, exclusiveBytes: Int64? = nil,
                 mountedAsSystem: Bool? = nil, restartPending: Bool? = nil, reason: String? = nil) {
         self.name = name; self.present = present; self.removable = removable; self.heldBytes = heldBytes
+        self.exclusiveBytes = exclusiveBytes
         self.mountedAsSystem = mountedAsSystem; self.restartPending = restartPending; self.reason = reason
     }
     /// What the app offers to rename and restart: iOS's update snapshot that iOS runs from.
