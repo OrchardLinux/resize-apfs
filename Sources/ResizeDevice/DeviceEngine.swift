@@ -293,7 +293,10 @@ public final class DeviceEngine: @unchecked Sendable {
     /// Removes or creates the system snapshot, as its own mutation: refused while
     /// an operation runs, for a stale view, or when a fresh check of the mounted
     /// list and the on-disk metadata disagrees with the request. Afterwards the
-    /// disk is inspected again, so iOS's minimum query reports the new limit.
+    /// disk is inspected again, so iOS's minimum query reports the new limit: after
+    /// a removal only once the snapshot is gone from the mounted list and the
+    /// on-disk metadata (`awaitRemoval`), read uncached, so the answer never comes
+    /// from a scan of the storage as it was before.
     private func changeSnapshot(_ request: SnapshotRequest, remove: Bool) throws -> ServiceSnapshot {
         try sync {
             try ensureIdle()
@@ -331,15 +334,32 @@ public final class DeviceEngine: @unchecked Sendable {
         guard status == 0 else {
             throw ResizeError("\(remove ? "Removing" : "Taking") the snapshot \(system.name) failed: \(String(cString: strerror(status))). Nothing else was changed.")
         }
+        if remove { awaitRemoval(of: system.name, in: fresh) }
         // The snapshot changed what APFS can shrink to: ask again.
         DeviceInspector.forgetMinimum()
         var after = try DeviceInspector.inspect(source)
-        SystemSnapshots.fill(source, &after, log: log)
+        SystemSnapshots.fill(source, &after, consistent: remove, log: log)
         return try sync {
             systemSnapshot = after.layout.systemSnapshot; snapshotVolumes = after.layout.snapshotVolumes; snapshotScannedAt = Date()
             accept(after)
             return try currentSnapshot()
         }
+    }
+
+    /// Waits, a bounded time, until APFS has let a removed snapshot go: the call
+    /// returns before the mounted list and the on-disk metadata stop listing it,
+    /// and a scan then still found it, with APFS's old minimum (a J71 on iPadOS
+    /// 12.5.8, 3 December 2026, answered so). Up to 30 s for the list, then up to
+    /// six uncached reads 3 s apart for the metadata; the rescan follows either
+    /// way and reports what it finds.
+    private func awaitRemoval(of name: String, in inspection: DeviceInspection) {
+        let source = source
+        let unlisted = SystemSnapshots.waitUntilGone(attempts: 30, pause: 1) { SystemSnapshots.mounted()?.contains(name) ?? true }
+        let unrecorded = unlisted && SystemSnapshots.waitUntilGone(attempts: 6, pause: 3) {
+            guard let report = try? SystemSnapshots.report(source, inspection, consistent: true).report else { return true }
+            return report.volumes.contains { $0.snapshots.contains { $0.name == name } }
+        }
+        log?("snapshots: after removing \(name): gone from the mounted list \(unlisted), from the on-disk metadata \(unrecorded)")
     }
 
     /// True while an operation this journal started is running, or its worker

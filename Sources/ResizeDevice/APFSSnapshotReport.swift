@@ -29,6 +29,13 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
         /// Estimated `nx_get_minimal_size` floor caused by this snapshot alone.
         public var estimatedMinimumBytes: Int64
         public var parseNote: String?
+        /// The blocks only this snapshot uses: file data extents born in its
+        /// time slice (APFS_KIND_NEW records of its extent reference tree) that
+        /// no file of the live file system references. At least what removing
+        /// it frees (its metadata is not counted). nil where it was not counted:
+        /// a younger snapshot of the same volume may share them, or a tree could
+        /// not be read completely (`exclusiveBlocks(snapshotExtents:liveExtents:)`).
+        public var exclusiveBlocks: UInt64? = nil
     }
 
     public struct VolumeDetail: Codable, Equatable, Sendable {
@@ -224,9 +231,11 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
             }
 
             let allocBlocks = apsb.le64(88)
+            let rootTreeType = apsb.le32(116)
             let extentrefTreeType = apsb.le32(120)
             let snapMetaTreeType = apsb.le32(124)
             let volOmapOID = apsb.le64(128)
+            let rootTreeOID = apsb.le64(136)
             let liveExtentrefOID = apsb.le64(144)
             let snapMetaTreeOID = apsb.le64(152)
             let revertToXID = apsb.le64(160)
@@ -265,11 +274,14 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
 
             var snapOmapMax: UInt64?
             var liveOmapMax: UInt64?
+            // The live file system's virtual objects (oid -> block), from the same scan.
+            var liveOmap: [UInt64: UInt64]?
             if volOmapTreeOID != 0 && (numSnapshots > 0 || omMostRecentSnap > 0) {
                 if let omapScan = try? scanVolumeOmap(reader: reader, treeRootPaddr: volOmapTreeOID,
-                                                      mostRecentSnapXID: omMostRecentSnap) {
+                                                      mostRecentSnapXID: omMostRecentSnap, maxXID: xid) {
                     snapOmapMax = omapScan.snapMaxBlock
                     liveOmapMax = omapScan.liveMaxBlock
+                    liveOmap = omapScan.latest
                 } else {
                     volParseNote = "Could not scan volume omap tree."
                 }
@@ -342,6 +354,30 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
                         parseNote: snapNote
                     )
                     snapDetails.append(detail)
+                }
+            }
+
+            // The space only the volume's youngest snapshot uses. Older ones are
+            // not counted: a younger snapshot can share their blocks.
+            if let youngest = snapDetails.indices.max(by: { snapDetails[$0].xid < snapDetails[$1].xid }),
+               snapDetails[youngest].parseNote == nil, volParseNote == nil, let liveMap = liveOmap {
+                let detail = snapDetails[youngest]
+                let key = ExclusiveCache.Key(container: containerID, fsOID: fsOID, xid: detail.xid, extentrefTreeOID: detail.extentrefTreeOID)
+                if let cached = ExclusiveCache.shared.value(for: key) {
+                    snapDetails[youngest].exclusiveBlocks = cached
+                } else {
+                    let isPhysical = (detail.extentrefTreeType & 0x4000_0000) != 0
+                    let rootIsPhysical = (rootTreeType & 0x4000_0000) != 0
+                    let resolveLive: (UInt64) -> UInt64? = { oid in rootIsPhysical ? oid : liveMap[oid] }
+                    if let extPaddr = resolveTreePaddr(detail.extentrefTreeOID, detail.extentrefTreeType),
+                       let rootPaddr = resolveLive(rootTreeOID),
+                       let born = try? collectNewExtents(reader: reader, rootPaddr: extPaddr, isPhysical: isPhysical,
+                                                         volOmapTreeOID: volOmapTreeOID, maxXID: xid),
+                       let live = try? collectFileExtents(reader: reader, rootPaddr: rootPaddr, resolve: resolveLive) {
+                        let blocks = exclusiveBlocks(snapshotExtents: born, liveExtents: live)
+                        snapDetails[youngest].exclusiveBlocks = blocks
+                        ExclusiveCache.shared.store(blocks, for: key)
+                    }
                 }
             }
 
@@ -740,11 +776,13 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
                               maxNodeBlock: maxNode, nodeCount: visited.count)
     }
 
-    private static func scanVolumeOmap(reader: BlockReader, treeRootPaddr: UInt64,
-                                       mostRecentSnapXID: UInt64) throws -> (snapMaxBlock: UInt64?, liveMaxBlock: UInt64?) {
+    private static func scanVolumeOmap(reader: BlockReader, treeRootPaddr: UInt64, mostRecentSnapXID: UInt64,
+                                       maxXID: UInt64) throws -> (snapMaxBlock: UInt64?, liveMaxBlock: UInt64?, latest: [UInt64: UInt64]) {
         let bs = UInt64(reader.blockSize)
         var snapMax: UInt64?
         var liveMax: UInt64?
+        // Every object's newest mapping at or before maxXID; a deleted one maps nowhere.
+        var newest: [UInt64: (xid: UInt64, paddr: UInt64?)] = [:]
         var visited = Set<UInt64>()
         var stack: [UInt64] = [treeRootPaddr]
         var fixedK = 16, fixedV = 16
@@ -758,8 +796,12 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
             }
             if node.isLeaf {
                 for entry in node.entries where entry.key.count >= 16 && entry.val.count >= 16 {
+                    let kOID = entry.key.le64(0)
                     let kXID = entry.key.le64(8)
                     let flags = entry.val.le32(0)
+                    if kXID <= maxXID, newest[kOID].map({ kXID >= $0.xid }) ?? true {
+                        newest[kOID] = (kXID, (flags & 0x0000_0001) != 0 ? nil : entry.val.le64(8))
+                    }
                     if (flags & 0x0000_0001) != 0 { continue } // deleted
                     let size = UInt64(entry.val.le32(4))
                     let objPaddr = entry.val.le64(8)
@@ -777,7 +819,107 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
                 }
             }
         }
-        return (snapMax, liveMax)
+        return (snapMax, liveMax, newest.compactMapValues { $0.paddr })
+    }
+
+    // MARK: - The space only a snapshot uses
+
+    /// Blocks of `snapshotExtents` (start, length in blocks) that no extent of
+    /// `liveExtents` overlaps: what the live file system doesn't share with it.
+    public static func exclusiveBlocks(snapshotExtents: [(start: UInt64, blocks: UInt64)],
+                                       liveExtents: [(start: UInt64, blocks: UInt64)]) -> UInt64 {
+        // The live extents merged into sorted, disjoint ranges [start, end).
+        var live: [(start: UInt64, end: UInt64)] = []
+        for extent in liveExtents.filter({ $0.blocks > 0 }).sorted(by: { $0.start < $1.start }) {
+            let end = extent.start &+ extent.blocks
+            if let last = live.last, extent.start <= last.end {
+                live[live.count - 1].end = max(last.end, end)
+            } else {
+                live.append((extent.start, end))
+            }
+        }
+        var total: UInt64 = 0
+        for extent in snapshotExtents where extent.blocks > 0 {
+            let start = extent.start, end = extent.start &+ extent.blocks
+            var shared: UInt64 = 0
+            // The first live range that ends after this extent starts.
+            var low = 0, high = live.count
+            while low < high {
+                let mid = (low + high) / 2
+                if live[mid].end <= start { low = mid + 1 } else { high = mid }
+            }
+            var index = low
+            while index < live.count, live[index].start < end {
+                shared += min(end, live[index].end) - max(start, live[index].start)
+                index += 1
+            }
+            total += extent.blocks - shared
+        }
+        return total
+    }
+
+    /// The physical extents born in a snapshot's time slice: the APFS_KIND_NEW
+    /// records of its extent reference tree (j_phys_ext: key paddr, value
+    /// len_and_kind). APFS_KIND_UPDATE records change the reference count of an
+    /// older slice's extent, which this snapshot doesn't own.
+    private static func collectNewExtents(reader: BlockReader, rootPaddr: UInt64, isPhysical: Bool,
+                                          volOmapTreeOID: UInt64, maxXID: UInt64) throws -> [(start: UInt64, blocks: UInt64)] {
+        var result: [(start: UInt64, blocks: UInt64)] = []
+        try walkTree(reader: reader, rootPaddr: rootPaddr, limit: 262_144, resolve: { oid in
+            isPhysical ? oid : (try? lookupOmap(reader: reader, treeRootPaddr: volOmapTreeOID, oid: oid, maxXID: maxXID))
+        }) { entry in
+            guard entry.key.count >= 8, entry.val.count >= 8 else { return }
+            let rawKey = entry.key.le64(0)
+            guard rawKey >> 60 == 2 else { return } // APFS_TYPE_EXTENT
+            let lengthAndKind = entry.val.le64(0)
+            guard lengthAndKind >> 60 == 1 else { return } // APFS_KIND_NEW
+            result.append((rawKey & 0x0fff_ffff_ffff_ffff, lengthAndKind & 0x0fff_ffff_ffff_ffff))
+        }
+        return result
+    }
+
+    /// Every physical extent the live file system's files reference: the
+    /// APFS_TYPE_FILE_EXTENT records of its file-system tree (value: length in
+    /// bytes, first block; block 0 is a hole), in blocks.
+    private static func collectFileExtents(reader: BlockReader, rootPaddr: UInt64,
+                                           resolve: (UInt64) -> UInt64?) throws -> [(start: UInt64, blocks: UInt64)] {
+        let blockSize = UInt64(reader.blockSize)
+        var result: [(start: UInt64, blocks: UInt64)] = []
+        try walkTree(reader: reader, rootPaddr: rootPaddr, limit: 262_144, resolve: resolve) { entry in
+            guard entry.key.count >= 16, entry.val.count >= 16, entry.key.le64(0) >> 60 == 8 else { return } // APFS_TYPE_FILE_EXTENT
+            let length = entry.val.le64(0) & 0x00ff_ffff_ffff_ffff
+            let start = entry.val.le64(8)
+            guard start != 0, length > 0 else { return }
+            result.append((start, (length + blockSize - 1) / blockSize))
+        }
+        return result
+    }
+
+    /// Visits every leaf record of a B-tree. Throws when a node can't be read
+    /// or resolved, or the tree has more than `limit` nodes: a partial walk
+    /// would undercount what is shared and so overstate what is exclusive.
+    private static func walkTree(reader: BlockReader, rootPaddr: UInt64, limit: Int, resolve: (UInt64) -> UInt64?,
+                                 leaf: (BTreeEntry) -> Void) throws {
+        var stack: [UInt64] = [rootPaddr]
+        var visited = Set<UInt64>()
+        var fixedK = 0, fixedV = 0
+        while let paddr = stack.popLast() {
+            guard visited.insert(paddr).inserted else { continue }
+            guard visited.count <= limit else { throw ResizeError("The B-tree at block \(rootPaddr) has more than \(limit) nodes.") }
+            let block = try reader.readBlock(paddr)
+            let node = try parseBTreeNode(block, fixedKeySize: fixedK, fixedValSize: fixedV)
+            if node.isRoot && node.isFixed { fixedK = node.keySize; fixedV = node.valSize }
+            if node.isLeaf {
+                node.entries.forEach(leaf)
+            } else {
+                for entry in node.entries {
+                    guard entry.val.count >= 8, let child = resolve(entry.val.le64(0)) else {
+                        throw ResizeError("A child of B-tree node \(paddr) could not be resolved.")
+                    }
+                    stack.append(child)
+                }
+            }
+        }
     }
 
     // MARK: - Helpers
@@ -816,5 +958,35 @@ public struct APFSSnapshotReport: Codable, Equatable, Sendable {
         case 0x0080: return "Baseband"
         default: return String(format: "0x%04x", role)
         }
+    }
+}
+
+/// What `capture` counted as a snapshot's exclusive blocks, kept for the
+/// helper's life (10 minutes at most), so the periodic check walks the live
+/// file system's tree once, not every minute. While the snapshot exists the
+/// live file system can't come to share its blocks again, so a kept count is
+/// still a lower bound ("at least").
+final class ExclusiveCache: @unchecked Sendable {
+    struct Key: Hashable {
+        var container: UUID
+        var fsOID: UInt64
+        var xid: UInt64
+        var extentrefTreeOID: UInt64
+    }
+    static let shared = ExclusiveCache()
+    static let maxAge: TimeInterval = 600
+    private let lock = NSLock()
+    private var entries: [Key: (blocks: UInt64, at: Date)] = [:]
+
+    func value(for key: Key, now: Date = Date()) -> UInt64? {
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = entries[key], now.timeIntervalSince(entry.at) <= Self.maxAge else { return nil }
+        return entry.blocks
+    }
+    func store(_ blocks: UInt64, for key: Key, now: Date = Date()) {
+        lock.lock(); entries[key] = (blocks, now); lock.unlock()
+    }
+    func removeAll() {
+        lock.lock(); entries.removeAll(); lock.unlock()
     }
 }
