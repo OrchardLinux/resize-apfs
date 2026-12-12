@@ -110,18 +110,6 @@ final class ShrinkStepsTests: XCTestCase {
         XCTAssertEqual(budget, GiB)
     }
 
-    func testARestartDuringAStepStartsTheNextShrinkAtAQuarterOfIt() {
-        func step(_ budget: Int64?, from: Int64 = 64 * GiB, to: Int64 = 63 * GiB) -> APFSStepProgress {
-            APFSStepProgress(number: 1, plannedCount: 4, fromBytes: from, targetBytes: to, dataBudgetBytes: budget, previousCallSeconds: nil)
-        }
-        XCTAssertEqual(ShrinkSteps.budgetAfterRestart(during: step(GiB)), 256 * MiB)
-        XCTAssertEqual(ShrinkSteps.budgetAfterRestart(during: step(256 * MiB)), 64 * MiB)
-        XCTAssertEqual(ShrinkSteps.budgetAfterRestart(during: step(64 * MiB)), ShrinkSteps.minimumBudget, "never below the floor")
-        XCTAssertEqual(ShrinkSteps.budgetAfterRestart(during: step(8 * GiB)), ShrinkSteps.firstBudget, "never above the first budget")
-        // A fixed-size step (no space map): 2 GiB of container stands for a 256 MiB budget.
-        XCTAssertEqual(ShrinkSteps.budgetAfterRestart(during: step(nil, from: 64 * GiB, to: 62 * GiB)), 64 * MiB)
-    }
-
     func testAnUnalignedTargetGetsNoExtraStepForItsRemainder() throws {
         // The rest fits the budget: one step straight to the target, not one to the MiB above it.
         let final: Int64 = 31_000_000_000
@@ -312,9 +300,9 @@ final class ShrinkStepsTests: XCTestCase {
         let message = snapshot.operation?.message ?? ""
         XCTAssertTrue(message.contains("step 2 of 5"), message)
         XCTAssertTrue(message.contains("APFS now measures \(Capacity.gb(fixture.containerBytes))"), message)
-        // The next shrink starts at a quarter of the interrupted step's 1 GiB.
-        let learned = try JSONDecoder().decode([String: Int64].self, from: Data(contentsOf: state.appendingPathComponent("restart-budget.json")))
-        XCTAssertEqual(learned["firstBudgetBytes"], 256 * MiB)
+        // A restart is not answered with smaller steps: what restarted the device was
+        // the disk being busy, not the step's size (tools#283); the quiet gate answers it.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: state.appendingPathComponent("restart-budget.json").path))
     }
 
     // MARK: Mock service

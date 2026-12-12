@@ -41,6 +41,37 @@ public final class DeviceEngine: @unchecked Sendable {
     public var beforeRestart: (() -> Void)?
     /// Diagnostic lines for the helper's own log (each snapshot check, with what it read).
     public var log: ((String) -> Void)?
+    /// Holders of the quiet disk (`keepsDiskQuiet`); its own lock, so asking never
+    /// waits for an engine step.
+    private let quietLock = NSLock()
+    private var quietHolders = 0
+
+    /// True while an APFS call is in flight (a shrink step's resize, a snapshot
+    /// removal, creation or rename) or the engine waits for a quiet disk before one
+    /// (`QuietGate`). Nothing that touches the disk may run then: an APFS call that
+    /// waits for the storage driver while a file write needs the lock it holds
+    /// deadlocks iOS until the watchdog restarts it (tools#283). `refresh` does
+    /// nothing meanwhile; a helper keeps its own files (status, log) unwritten and
+    /// answers from what it holds in memory.
+    public var keepsDiskQuiet: Bool {
+        quietLock.lock(); defer { quietLock.unlock() }
+        return quietHolders > 0
+    }
+    private func beginQuiet() { quietLock.lock(); quietHolders += 1; quietLock.unlock() }
+    private func endQuiet() { quietLock.lock(); quietHolders = max(0, quietHolders - 1); quietLock.unlock() }
+
+    /// Writes out what the system has cached, then makes the APFS call with no
+    /// write of ours pending. Never on a fixture (the host's disks are not ours).
+    private func flushBeforeCall() {
+        if !source.isFixture { Darwin.sync() }
+    }
+
+    /// A snapshot call, made on a quiet disk (`keepsDiskQuiet`).
+    private func quietCall(_ call: () -> Int32) -> Int32 {
+        beginQuiet(); defer { endQuiet() }
+        flushBeforeCall()
+        return call()
+    }
 
     public init(source: DeviceSource, directory: URL, executable: String) throws {
         self.source = source; self.directory = directory; self.executable = executable
@@ -77,6 +108,8 @@ public final class DeviceEngine: @unchecked Sendable {
     }
 
     public func refresh() {
+        // No inspection reads the disk while an APFS call is in flight (keepsDiskQuiet).
+        if keepsDiskQuiet { return }
         autoreleasepool {
         let flags: (minimum: Bool, snapshots: Bool)? = sync {
             guard !sampling else { return nil }
@@ -111,10 +144,6 @@ public final class DeviceEngine: @unchecked Sendable {
                         saved.operation.message = differentBoot
                             ? "The device restarted after the previous operation. Current APFS and GPT metadata were inspected. Review a new plan; no old operation was repeated."
                             : "The previous worker returned after the helper restarted. Current metadata were inspected, but remaining stages were not run. Review any further changes."
-                        if differentBoot, saved.operation.currentStep == .shrinkAPFS, let step = saved.operation.apfsStep {
-                            // The next shrink starts smaller than the step this restart interrupted.
-                            try? DeviceJournal.write(["firstBudgetBytes": ShrinkSteps.budgetAfterRestart(during: step)], to: restartBudgetURL)
-                        }
                         if saved.operation.currentStep == .shrinkAPFS, let step = saved.operation.apfsStep {
                             saved.operation.message! += " The helper had started APFS shrink \(step.label.lowercased()) (\(Capacity.gb(step.fromBytes)) to \(Capacity.gb(step.targetBytes))); APFS now measures \(Capacity.gb(latest.layout.containerBytes)), and the approved target is \(Capacity.gb(saved.operation.plan.targetBytes))."
                         }
@@ -267,7 +296,7 @@ public final class DeviceEngine: @unchecked Sendable {
         guard writable == 0 else {
             throw ResizeError("The system volume could not be made writable: \(String(cString: strerror(writable))). Nothing was renamed, and the device does not restart.")
         }
-        let status = raf_rename_snapshot(SystemSnapshots.mount, system.name, target)
+        let status = quietCall { raf_rename_snapshot(SystemSnapshots.mount, system.name, target) }
         guard status == 0 else {
             throw ResizeError("Renaming the snapshot failed: \(String(cString: strerror(status))). Nothing was changed, and the device does not restart.")
         }
@@ -326,10 +355,10 @@ public final class DeviceEngine: @unchecked Sendable {
             guard system.removable else {
                 throw ResizeError("\(system.reason ?? "\(system.name) could not be confirmed as removable.") It was not removed.")
             }
-            status = raf_delete_snapshot(SystemSnapshots.mount, system.name)
+            status = quietCall { raf_delete_snapshot(SystemSnapshots.mount, system.name) }
         } else {
             guard !system.present else { throw ResizeError("A snapshot \(system.name) already exists.") }
-            status = raf_create_snapshot(SystemSnapshots.mount, system.name)
+            status = quietCall { raf_create_snapshot(SystemSnapshots.mount, system.name) }
         }
         guard status == 0 else {
             throw ResizeError("\(remove ? "Removing" : "Taking") the snapshot \(system.name) failed: \(String(cString: strerror(status))). Nothing else was changed.")
@@ -490,8 +519,7 @@ public final class DeviceEngine: @unchecked Sendable {
         let plan = saved.operation.plan
         let source = source
         var before = first
-        let learned = (try? Data(contentsOf: restartBudgetURL)).flatMap { try? JSONDecoder().decode([String: Int64].self, from: $0) }?["firstBudgetBytes"]
-        var budget = min(ShrinkSteps.firstBudget, max(ShrinkSteps.minimumBudget, learned ?? ShrinkSteps.firstBudget))
+        var budget = ShrinkSteps.firstBudget
         var number = 0
         var previousSeconds: Double?
         while before.layout.containerBytes > plan.targetBytes {
@@ -499,6 +527,27 @@ public final class DeviceEngine: @unchecked Sendable {
                 if sync({ record?.operation.stopRequested == true }) {
                     try endStopped(saved, before: before, steps: number)
                     return false
+                }
+                // From the wait for a quiet disk to the end of the step's APFS call,
+                // nothing of ours touches the disk (keepsDiskQuiet).
+                beginQuiet()
+                var quiet = true
+                defer { if quiet { endQuiet() } }
+                if !source.isFixture {
+                    log?("APFS shrink: waiting for a quiet disk before step \(number + 1)")
+                    let outcome = QuietGate.wait(uptime: DiskQuiet.uptime,
+                                                 now: { ProcessInfo.processInfo.systemUptime },
+                                                 sample: DiskQuiet.sample,
+                                                 sleep: { Thread.sleep(forTimeInterval: $0) },
+                                                 cancelled: { [self] in sync { record?.operation.stopRequested == true } },
+                                                 // The engine is at work: the app's liveness line stays current.
+                                                 tick: { [self] in sync { record?.operation.lastConfirmedAt = Date() } })
+                    log?("APFS shrink: " + QuietGate.describe(outcome))
+                    if case .cancelled = outcome {
+                        endQuiet(); quiet = false
+                        try endStopped(saved, before: before, steps: number)
+                        return false
+                    }
                 }
                 if number > 0 {
                     sleep(ShrinkSteps.pauseSeconds)
@@ -535,6 +584,7 @@ public final class DeviceEngine: @unchecked Sendable {
                                     expectedContainerBytes: before.layout.containerBytes, apfsTargetBytes: target)
                 let began = ProcessInfo.processInfo.systemUptime
                 var result = try run(job)
+                endQuiet(); quiet = false
                 let seconds = result.callSeconds ?? (ProcessInfo.processInfo.systemUptime - began)
                 let stepName = "APFS shrink \(progress.label.lowercased()) (\(Capacity.gb(progress.fromBytes)) to \(Capacity.gb(target)))"
                 if result.outcome != .success {
@@ -602,6 +652,10 @@ public final class DeviceEngine: @unchecked Sendable {
     private func run(_ job: DeviceJob) throws -> WorkerResult {
         let url = directory.appendingPathComponent("jobs/\(job.id.uuidString).job.json")
         enum Launch { case released(pid_t), refused(Int32) }
+        // From the journal write before the release until the worker exits, nothing
+        // of ours touches the disk but that write (keepsDiskQuiet).
+        beginQuiet()
+        defer { endQuiet() }
         let launch: Launch = try sync {
             try DeviceJournal.write(job, to: url)
             record?.workerJob = url
@@ -614,8 +668,10 @@ public final class DeviceEngine: @unchecked Sendable {
             record?.operation.workerPID = pid
             record?.operation.lastConfirmedAt = Date()
             // The child is waiting on a pipe. Finish disk-backed journal writes
-            // before releasing it into Apple's potentially filesystem-freezing call.
+            // before releasing it into Apple's potentially filesystem-freezing call,
+            // and write out everything cached: the call starts with no write pending.
             try persist()
+            flushBeforeCall()
             guard raf_release_worker(releaseFD) == 0 else { throw ResizeError("Could not release the prepared worker.") }
             return .released(pid)
         }
@@ -693,9 +749,6 @@ public final class DeviceEngine: @unchecked Sendable {
             throw ResizeError("An operation is active or its outcome is unknown. No new mutation is allowed.")
         }
     }
-    /// The first shrink budget learned from a device restart during a step.
-    private var restartBudgetURL: URL { directory.appendingPathComponent("restart-budget.json") }
-
     private func persist() throws {
         if let record { try DeviceJournal.write(record, to: directory.appendingPathComponent("operation.json")) }
     }

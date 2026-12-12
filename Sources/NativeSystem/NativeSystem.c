@@ -107,6 +107,7 @@ int raf_partition_capacity(const char *bsd, uint64_t *bytes) {
 }
 #if !(TARGET_OS_OSX || TARGET_OS_SIMULATOR)
 #include <IOKit/IOKitLib.h>
+#include <CoreFoundation/CoreFoundation.h>
 #endif
 int raf_reprobe_partitions(const char *whole, int32_t *scheme_status, int32_t *media_status) {
     *scheme_status = -1; *media_status = -1;
@@ -147,6 +148,47 @@ int raf_reprobe_partitions(const char *whole, int32_t *scheme_status, int32_t *m
         if (*scheme_status != KERN_SUCCESS) *media_status = probe(media, 0);
         result = (*scheme_status == KERN_SUCCESS || *media_status == KERN_SUCCESS) ? 0 : EIO;
         release(media);
+    }
+    dlclose(iokit);
+    return result;
+#endif
+}
+int raf_disk_write_totals(uint64_t *bytes, uint64_t *operations) {
+    *bytes = 0; *operations = 0;
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    return ENOTSUP;
+#else
+    // IOKit through dlsym, as above: nothing to link, iOS only.
+    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+    if (!iokit) return ENOSYS;
+    CFMutableDictionaryRef (*matching)(const char *) = dlsym(iokit, "IOServiceMatching");
+    kern_return_t (*services)(mach_port_t, CFDictionaryRef, io_iterator_t *) = dlsym(iokit, "IOServiceGetMatchingServices");
+    io_object_t (*next)(io_iterator_t) = dlsym(iokit, "IOIteratorNext");
+    CFTypeRef (*property)(io_registry_entry_t, CFStringRef, CFAllocatorRef, uint32_t) = dlsym(iokit, "IORegistryEntryCreateCFProperty");
+    kern_return_t (*release)(io_object_t) = dlsym(iokit, "IOObjectRelease");
+    if (!matching || !services || !next || !property || !release) { dlclose(iokit); return ENOSYS; }
+    int result = ENODEV;
+    io_iterator_t drivers = 0;
+    CFMutableDictionaryRef wanted = matching("IOBlockStorageDriver");
+    if (wanted && services(MACH_PORT_NULL, wanted, &drivers) == KERN_SUCCESS) { // consumes `wanted`
+        io_object_t driver;
+        while ((driver = next(drivers))) {
+            CFTypeRef statistics = property(driver, CFSTR("Statistics"), kCFAllocatorDefault, 0);
+            if (statistics && CFGetTypeID(statistics) == CFDictionaryGetTypeID()) {
+                CFNumberRef written = CFDictionaryGetValue((CFDictionaryRef)statistics, CFSTR("Bytes (Write)"));
+                CFNumberRef count = CFDictionaryGetValue((CFDictionaryRef)statistics, CFSTR("Operations (Write)"));
+                int64_t value = 0;
+                if (written && CFGetTypeID(written) == CFNumberGetTypeID() && CFNumberGetValue(written, kCFNumberSInt64Type, &value)) {
+                    *bytes += (uint64_t)value; result = 0;
+                }
+                if (count && CFGetTypeID(count) == CFNumberGetTypeID() && CFNumberGetValue(count, kCFNumberSInt64Type, &value)) {
+                    *operations += (uint64_t)value; result = 0;
+                }
+            }
+            if (statistics) CFRelease(statistics);
+            release(driver);
+        }
+        release(drivers);
     }
     dlclose(iokit);
     return result;

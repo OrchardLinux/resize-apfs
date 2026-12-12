@@ -254,15 +254,6 @@ public enum ShrinkSteps {
         return steps
     }
 
-    /// The first budget after the device restarted during `step`: the watchdog
-    /// most likely reset it inside that step's call, which never reported its
-    /// time, so a quarter of that step's budget, never above `firstBudget`.
-    public static func budgetAfterRestart(during step: APFSStepProgress) -> Int64 {
-        let budget = step.dataBudgetBytes
-            ?? (step.fromBytes - step.targetBytes) / (fallbackStepBytes / startingBudget)
-        return min(firstBudget, max(minimumBudget, alignDown(budget / 4, to: alignment)))
-    }
-
     /// Halves the budget after a slow call. After a fast one it grows toward
     /// what the measured speed would move in `targetCallSeconds`, at most
     /// doubling per step: never below the floor or above `maximumBudget`.
