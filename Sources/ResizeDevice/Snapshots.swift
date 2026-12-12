@@ -254,3 +254,31 @@ public enum SystemSnapshots {
         }
     }
 }
+
+/// The newest system-snapshot scan the engine holds, by when each began. Every
+/// inspection the engine reports carries it, whichever inspection that is: a
+/// periodic inspection that lands while a snapshot is removed would otherwise
+/// keep the state from before the removal, still "present" with its old size,
+/// beside APFS's new minimum (orchard#618).
+struct SnapshotScan: Equatable {
+    var system: SystemSnapshot?
+    var volumes: [SnapshotVolume]?
+    /// When the held scan began reading the disk; nil before the first.
+    var startedAt: Date?
+
+    /// Takes a scan begun at `startedAt`, unless one begun later is held already: a
+    /// periodic scan begun before a removal and done after the removal's own rescan
+    /// saw the snapshot still there. True when it was taken.
+    @discardableResult
+    mutating func offer(system: SystemSnapshot?, volumes: [SnapshotVolume]?, startedAt: Date) -> Bool {
+        if let held = self.startedAt, held > startedAt { return false }
+        self.system = system; self.volumes = volumes; self.startedAt = startedAt
+        return true
+    }
+
+    /// Puts the held scan on `layout`, in place of whatever state it carried.
+    func apply(to layout: inout StorageLayout) {
+        layout.systemSnapshot = system
+        layout.snapshotVolumes = volumes
+    }
+}

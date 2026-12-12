@@ -28,10 +28,9 @@ public final class DeviceEngine: @unchecked Sendable {
     private var inheritedOperation = false
     /// A snapshot removal or creation is in progress; no plan or start meanwhile.
     private var snapshotting = false
-    /// The system snapshot's last scanned state. The on-disk scan is expensive,
-    /// so refresh repeats it at most once a minute; other inspections keep it.
-    private var systemSnapshot: SystemSnapshot?
-    private var snapshotVolumes: [SnapshotVolume]?
+    /// The system snapshot's newest scanned state. The on-disk scan is expensive,
+    /// so refresh repeats it at most once a minute; every inspection shows it.
+    private var snapshots = SnapshotScan()
     private var snapshotScannedAt: Date?
     /// The update snapshot was renamed to orig-fs and the device restarts: no new
     /// mutation, and no scan, which would still see / mounted from the old name.
@@ -121,6 +120,7 @@ public final class DeviceEngine: @unchecked Sendable {
         guard let flags else { return }
         let source = source
         let result: Result<DeviceInspection, Error>
+        let started = Date()
         do {
             var latest = try DeviceInspector.inspect(source, queryMinimum: flags.minimum)
             if flags.snapshots { SystemSnapshots.fill(source, &latest, log: log) }
@@ -129,7 +129,10 @@ public final class DeviceEngine: @unchecked Sendable {
         sync {
             switch result {
             case .success(let latest):
-                if flags.snapshots { systemSnapshot = latest.layout.systemSnapshot; snapshotVolumes = latest.layout.snapshotVolumes; snapshotScannedAt = Date() }
+                // A scan a snapshot change overtook is dropped; accept shows the newer one.
+                if flags.snapshots, snapshots.offer(system: latest.layout.systemSnapshot, volumes: latest.layout.snapshotVolumes, startedAt: started) {
+                    snapshotScannedAt = Date()
+                }
                 accept(latest)
                 if inheritedOperation, var saved = record {
                     let result = saved.workerJob.flatMap { try? Data(contentsOf: DeviceWorker.resultURL(for: $0)) }
@@ -366,10 +369,14 @@ public final class DeviceEngine: @unchecked Sendable {
         if remove { awaitRemoval(of: system.name, in: fresh) }
         // The snapshot changed what APFS can shrink to: ask again.
         DeviceInspector.forgetMinimum()
+        let started = Date()
         var after = try DeviceInspector.inspect(source)
         SystemSnapshots.fill(source, &after, consistent: remove, log: log)
         return try sync {
-            systemSnapshot = after.layout.systemSnapshot; snapshotVolumes = after.layout.snapshotVolumes; snapshotScannedAt = Date()
+            // A refresh may have landed meanwhile with a later inspection, which accept
+            // keeps; it still shows this scan, not the state from before the change.
+            snapshots.offer(system: after.layout.systemSnapshot, volumes: after.layout.snapshotVolumes, startedAt: started)
+            snapshotScannedAt = Date()
             accept(after)
             return try currentSnapshot()
         }
@@ -737,12 +744,13 @@ public final class DeviceEngine: @unchecked Sendable {
                                operation: OperationHistory.reported(record?.operation, on: layout))
     }
     private func accept(_ latest: DeviceInspection) {
-        guard inspection == nil || latest.observedAt >= inspection!.observedAt else { return }
-        inspection = latest
-        if inspection?.layout.systemSnapshot == nil { inspection?.layout.systemSnapshot = systemSnapshot }
-        if inspection?.layout.snapshotVolumes == nil { inspection?.layout.snapshotVolumes = snapshotVolumes }
-        record?.operation.observedCapacityBytes = latest.layout.containerBytes
-        record?.operation.observedAt = latest.observedAt
+        if inspection == nil || latest.observedAt >= inspection!.observedAt {
+            inspection = latest
+            record?.operation.observedCapacityBytes = latest.layout.containerBytes
+            record?.operation.observedAt = latest.observedAt
+        }
+        // Whichever inspection is kept shows the newest snapshot scan (SnapshotScan).
+        if inspection != nil { snapshots.apply(to: &inspection!.layout) }
     }
     private func ensureIdle() throws {
         guard !executing, !snapshotting, restarting == nil, record?.operation.status != .running, record?.operation.status != .unknown else {
