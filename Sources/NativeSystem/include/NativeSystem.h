@@ -13,6 +13,10 @@ int raf_partition_capacity(const char *bsd, uint64_t *bytes);
    on its IOPartitionScheme child, else on its IOMedia. The probes' IOReturn codes go to the
    status arguments (-1: not tried). 0 when a probe was accepted; ENOTSUP on macOS/simulator. */
 int raf_reprobe_partitions(const char *whole, int32_t *scheme_status, int32_t *media_status);
+/* The block storage drivers' write counters, summed (IOBlockStorageDriver "Statistics":
+   "Bytes (Write)", "Operations (Write)"). Reads the IOKit registry only, never the disk.
+   0 when read; ENOTSUP on macOS/simulator. */
+int raf_disk_write_totals(uint64_t *bytes, uint64_t *operations);
 int raf_spawn_worker(const char *executable, const char *job, pid_t *pid, int *release_fd);
 int raf_release_worker(int fd);
 int raf_wait_for_release(int fd);
