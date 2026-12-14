@@ -509,7 +509,9 @@ struct DiskSegment {
             if part.firstLBA > cursor {
                 result.append(DiskSegment(kind: .unallocated, bytes: (part.firstLBA - cursor) * layout.sectorSize, title: "Unallocated", detail: "Unallocated"))
             }
-            let kind: Kind = part.kind == .apfs ? .apfs : part.isLinux ? .linux : .other
+            // Only the system's container is "APFS" here; another APFS partition
+            // (tvOS's RecoveryOSContainer) is one of the others, left as it is.
+            let kind: Kind = part.id == layout.backingPartitionID ? .apfs : part.isLinux ? .linux : .other
             result.append(DiskSegment(kind: kind, bytes: part.blocks * layout.sectorSize, title: part.typeName,
                                       detail: "\(part.label) · \(part.bsdName)"))
             cursor = part.lastLBA + 1
@@ -527,7 +529,7 @@ struct DiskSegment {
 func diskLegend(_ m: Metrics, _ layout: StorageLayout) -> UIView {
     func sum(_ match: (Partition) -> Bool) -> Int64 { layout.partitions.filter(match).reduce(0) { $0 + $1.blocks * layout.sectorSize } }
     var items: [(UIColor, String)] = [(Theme.blue, "APFS  \(Capacity.gb(layout.backingBytes))")]
-    let linux = sum(\.isLinux), other = sum { $0.kind != .apfs && !$0.isLinux }
+    let linux = sum(\.isLinux), other = sum { $0.id != layout.backingPartitionID && !$0.isLinux }
     if linux > 0 { items.append((Theme.linux, "Linux  \(Capacity.gb(linux))")) }
     if other > 0 { items.append((Theme.other, "Other partitions  \(Capacity.gb(other))")) }
     if layout.allUnallocatedBytes >= 50_000_000 { items.append((Theme.unallocated, "Unallocated  \(Capacity.gb(layout.allUnallocatedBytes))")) }

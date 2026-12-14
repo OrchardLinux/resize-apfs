@@ -71,10 +71,11 @@ public enum DeviceWorker {
             let existing = Set(observed.layout.partitions.map(\.id))
             let addition = job.step == .createLinux ? job.plan.after.partitions.first { !existing.contains($0.id) && $0.kind == .linux } : nil
             if job.step == .createLinux && addition == nil { throw ResizeError("The reviewed Linux partition is missing or already exists.") }
-            // Replacing: exactly the approved partitions still follow APFS.
+            // Replacing: exactly the approved partitions are still the Linux
+            // partitions right after APFS. Nothing else is ever removed.
             let removing = job.step == job.plan.removalStep ? job.plan.request.replacing : []
             if !removing.isEmpty {
-                let following = observed.layout.partitions.filter { $0.firstLBA > observed.layout.apfs.lastLBA }.map(\.id)
+                let following = observed.layout.replaceableFollowing.map(\.id)
                 guard Set(following) == Set(removing), following.count == removing.count else {
                     throw ResizeError("The partitions after APFS changed since they were approved. No write was attempted.")
                 }

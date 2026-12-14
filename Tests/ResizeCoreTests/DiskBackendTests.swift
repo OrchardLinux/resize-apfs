@@ -6,34 +6,59 @@ import ResizeDevice
 struct DiskFixture {
     let url: URL
     let source: DeviceSource
-    let containerBytes: Int64 = 32 * 1024 * 1024
-    let partitionBytes: Int64 = 48 * 1024 * 1024
+    let containerBytes: Int64
+    let partitionBytes: Int64
+    /// Where the RecoveryOSContainer of the tvOS layout starts (nil otherwise).
+    let recoveryFirstLBA: Int64?
+    static let recoveryID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+    static let recoverySentinel = Data("Apple's recovery system".utf8)
     init(directory: URL, sector: Int64 = 4096) throws {
+        try self.init(directory: directory, sector: sector, tvOS: false)
+    }
+    /// `tvOS`: the stock disk of an Apple TV HD on tvOS 14 and later (orchard#820):
+    /// 32 GB of 4096-byte sectors, the system's APFS partition "Container"
+    /// (LBA 6-7,741,849, disk0s1) and a second APFS partition
+    /// "RecoveryOSContainer" (LBA 7,741,850-7,812,494, 70,645 sectors) ending at
+    /// the last usable sector. A sparse file; only metadata is written.
+    init(directory: URL, sector: Int64 = 4096, tvOS: Bool) throws {
         url = directory.appendingPathComponent("disk.img")
-        source = DeviceSource(path: url.path, fixtureSectorSize: sector, writesEnabled: true)
+        source = DeviceSource(path: url.path, fixtureSectorSize: sector, writesEnabled: true,
+                              fixtureSystemDevice: tvOS ? "com.apple.os.update-3AED434B@/dev/disk0s1s1" : nil)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let file = try FileHandle(forWritingTo: url)
         defer { try? file.close() }
-        let totalBytes: Int64 = 64 * 1024 * 1024
+        let totalBytes: Int64 = tvOS ? 7_812_500 * sector : 64 * 1024 * 1024
         try file.truncate(atOffset: UInt64(totalBytes))
         let total = totalBytes / sector, tableBytes = Int(alignUp(128 * 128, to: sector)), tableBlocks = Int64(tableBytes) / sector
         let firstUsable = 2 + tableBlocks, lastUsable = total - tableBlocks - 2
-        let start: Int64 = 256
+        let start: Int64 = tvOS ? firstUsable : 256
+        containerBytes = tvOS ? 24_000_000_000 : 32 * 1024 * 1024
+        partitionBytes = tvOS ? (7_741_849 - start + 1) * sector : 48 * 1024 * 1024
+        recoveryFirstLBA = tvOS ? start + partitionBytes / sector : nil
         var mbr = Data(count: Int(sector))
         mbr[450] = 0xee; mbr.put32(1, at: 454); mbr.put32(UInt32(total - 1), at: 458)
         mbr[510] = 0x55; mbr[511] = 0xaa
         var table = Data(count: tableBytes)
-        table.putGPTUUID(UUID(uuidString: "C12A7328-F81F-11D2-BA4B-00A0C93EC93B")!, at: 0)
-        table.putGPTUUID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, at: 16)
-        table.put64(UInt64(firstUsable), at: 32); table.put64(UInt64(start - 1), at: 40)
-        table.put64(0x1000000000000000, at: 48)
-        table.putGPTUUID(UUID(uuidString: apfsTypeGUID)!, at: 128)
-        table.putGPTUUID(UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, at: 144)
-        table.put64(UInt64(start), at: 160); table.put64(UInt64(start + partitionBytes / sector - 1), at: 168)
-        for (index, word) in "APFS test".utf16.enumerated() {
-            table[184 + index * 2] = UInt8(truncatingIfNeeded: word)
-            table[185 + index * 2] = UInt8(truncatingIfNeeded: word >> 8)
+        func entry(_ index: Int, type: String, id: UUID, first: Int64, last: Int64, name: String) {
+            let at = index * 128
+            table.putGPTUUID(UUID(uuidString: type)!, at: at)
+            table.putGPTUUID(id, at: at + 16)
+            table.put64(UInt64(first), at: at + 32); table.put64(UInt64(last), at: at + 40)
+            for (offset, word) in name.utf16.enumerated() {
+                table[at + 56 + offset * 2] = UInt8(truncatingIfNeeded: word)
+                table[at + 57 + offset * 2] = UInt8(truncatingIfNeeded: word >> 8)
+            }
+        }
+        let apfsID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        if tvOS {
+            entry(0, type: apfsTypeGUID, id: apfsID, first: start, last: start + partitionBytes / sector - 1, name: "Container")
+            entry(1, type: apfsTypeGUID, id: Self.recoveryID, first: recoveryFirstLBA!, last: lastUsable, name: "RecoveryOSContainer")
+        } else {
+            entry(0, type: "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+                  first: firstUsable, last: start - 1, name: "")
+            table.put64(0x1000000000000000, at: 48)
+            entry(1, type: apfsTypeGUID, id: apfsID, first: start, last: start + partitionBytes / sector - 1, name: "APFS test")
         }
         func header(current: Int64, backup: Int64, at: Int64) -> Data {
             var h = Data(count: Int(sector))
@@ -74,6 +99,14 @@ struct DiskFixture {
         try write(Self.seal(nxb), at: start * sector + 2 * block)
         try write(Self.seal(sm), at: start * sector + 10 * block)
         try write(Data("Do not alter APFS user data".utf8), at: start * sector + 1_048_576)
+        if let recovery = recoveryFirstLBA {
+            // Recognisably another container (other UUID), with data that must stay.
+            var other = nxb
+            other.replaceSubrange(72..<88, with: [UInt8](repeating: 0x77, count: 16))
+            other.put64(70_645, at: 40)
+            try write(Self.seal(other), at: recovery * sector)
+            try write(Self.recoverySentinel, at: recovery * sector + 1_048_576)
+        }
         try file.synchronize()
     }
     static func seal(_ data: Data) -> Data {
@@ -263,6 +296,93 @@ final class DiskBackendTests: XCTestCase {
             try file.seek(toOffset: UInt64(part.firstLBA * fixture.source.fixtureSectorSize!))
             try file.write(contentsOf: Data(repeating: 0, count: 4096 * 9))
             XCTAssertThrowsError(try DeviceInspector.inspect(fixture.source))
+        }
+    }
+    // MARK: Apple TV HD, tvOS 14 and later: a second APFS partition at the end (orchard#820)
+
+    func withTVOSFixture(run: (DiskFixture) throws -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try run(DiskFixture(directory: directory, tvOS: true))
+    }
+    func testMainAPFSIsTheOneHoldingTheRunningSystem() throws {
+        try withTVOSFixture { fixture in
+            let parts = try RawDisk(fixture.source).gpt().partitions(diskName: "disk0")
+            XCTAssertEqual(parts.filter { $0.kind == .apfs }.count, 2)
+            for devices in [["/dev/disk0s1s1"], ["com.apple.os.update-ABC@/dev/disk0s1s1", "/dev/disk0s1s2"], ["/dev/md0", "/dev/disk0s1s2"]] {
+                XCTAssertEqual(try Partition.mainAPFS(in: parts, systemDevices: devices).name, "Container")
+            }
+            // By the mount, never by size or name.
+            XCTAssertEqual(try Partition.mainAPFS(in: parts, systemDevices: ["/dev/disk0s2s1"]).name, "RecoveryOSContainer")
+            for devices in [[], ["/dev/md0"], ["/dev/disk0s11s1"], ["/dev/disk0s1"], ["/dev/disk0s1s1", "/dev/disk0s2s1"]] {
+                XCTAssertThrowsError(try Partition.mainAPFS(in: parts, systemDevices: devices), "\(devices)")
+            }
+            // One APFS partition needs no mount to tell.
+            let single = parts.filter { $0.name == "Container" }
+            XCTAssertEqual(try Partition.mainAPFS(in: single, systemDevices: []).name, "Container")
+        }
+    }
+    func testTVOSRecoveryContainerIsLeftAlone() throws {
+        try withTVOSFixture { fixture in
+            var unknown = fixture.source
+            unknown.fixtureSystemDevice = nil
+            XCTAssertThrowsError(try DeviceInspector.inspect(unknown))
+            let before = try DeviceInspector.inspect(fixture.source)
+            let layout = before.layout
+            XCTAssertEqual(layout.apfs.name, "Container")
+            XCTAssertEqual(layout.apfs.bsdName, "disk0s1")
+            XCTAssertEqual(layout.apfs.firstLBA, 6)
+            XCTAssertEqual(layout.apfs.lastLBA, 7_741_849)
+            XCTAssertEqual(layout.lastUsableLBA, 7_812_494)
+            let recovery = try XCTUnwrap(layout.partitions.first { $0.id == DiskFixture.recoveryID })
+            XCTAssertEqual(recovery.firstLBA, 7_741_850)
+            XCTAssertEqual(recovery.blocks, 70_645)
+            XCTAssertEqual(layout.containerBytes, fixture.containerBytes)
+            XCTAssertEqual(layout.followingBoundary, 7_741_849)
+            XCTAssertTrue(layout.replaceableFollowing.isEmpty)
+            // The recovery container is never approved for erasing.
+            XCTAssertThrowsError(try Planner.make(PlanRequest(revision: layout.revision, requestedBytes: fixture.containerBytes,
+                                                              createLinux: true, replacing: [recovery.id]), on: layout))
+
+            // The split: APFS shrinks, a Linux partition fills the space up to the recovery container.
+            let plan = try Planner.make(PlanRequest(revision: layout.revision, requestedBytes: fixture.containerBytes, createLinux: true), on: layout)
+            try DeviceEngine.preflight(plan, gpt: before.gpt, layout: layout)
+            for step in plan.steps where [.shrinkPartition, .createLinux].contains(step) {
+                let now = try DeviceInspector.inspect(fixture.source)
+                let result = DeviceWorker.execute(DeviceJob(source: fixture.source, step: step, plan: plan,
+                                                            expectedGPT: now.gpt, expectedContainerBytes: fixture.containerBytes))
+                XCTAssertEqual(result.outcome, .success, result.message)
+            }
+            let split = try DeviceInspector.inspect(fixture.source)
+            let linux = try XCTUnwrap(split.layout.partitions.first { $0.kind == .linux })
+            XCTAssertEqual(linux.lastLBA, 7_741_849)
+            XCTAssertEqual(linux.firstLBA, alignUp(split.layout.apfs.lastLBA + 1, to: 8))
+            XCTAssertEqual(split.layout.partitions.count, 3)
+            XCTAssertEqual(split.gpt.primaryTable[128..<256], before.gpt.primaryTable[128..<256])
+            XCTAssertEqual(split.layout.replaceableFollowing.map(\.id), [linux.id])
+
+            // Erasing again: only the Linux partition; listing the recovery container is refused.
+            let redo = try Planner.make(PlanRequest(revision: split.layout.revision, requestedBytes: fixture.containerBytes,
+                                                    createLinux: true, replacing: [linux.id]), on: split.layout)
+            XCTAssertThrowsError(try Planner.make(PlanRequest(revision: split.layout.revision, requestedBytes: fixture.containerBytes,
+                                                              createLinux: true, replacing: [linux.id, recovery.id]), on: split.layout))
+            var tampered = redo
+            tampered.request.replacing = [linux.id, recovery.id]
+            let step = try XCTUnwrap(redo.removalStep)
+            XCTAssertEqual(DeviceWorker.execute(DeviceJob(source: fixture.source, step: step, plan: tampered,
+                                                          expectedGPT: split.gpt, expectedContainerBytes: fixture.containerBytes)).outcome, .refused)
+            for step in redo.steps where [.shrinkPartition, .createLinux].contains(step) {
+                let now = try DeviceInspector.inspect(fixture.source)
+                let result = DeviceWorker.execute(DeviceJob(source: fixture.source, step: step, plan: redo,
+                                                            expectedGPT: now.gpt, expectedContainerBytes: fixture.containerBytes))
+                XCTAssertEqual(result.outcome, .success, result.message)
+            }
+            let after = try DeviceInspector.inspect(fixture.source)
+            XCTAssertEqual(after.layout.partitions.count, 3)
+            XCTAssertFalse(after.layout.partitions.contains { $0.id == linux.id })
+            XCTAssertEqual(after.gpt.primaryTable[128..<256], before.gpt.primaryTable[128..<256])
+            XCTAssertEqual(try RawDisk(fixture.source).read(7_741_850 * 4096 + 1_048_576, DiskFixture.recoverySentinel.count),
+                           DiskFixture.recoverySentinel)
         }
     }
     func testHostNeverOpensPhysicalDiskBackend() {

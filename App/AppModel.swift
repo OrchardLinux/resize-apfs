@@ -84,21 +84,15 @@ final class AppModel {
         [.submitting, .running, .verifying].contains(state) || (state == .reconnecting && operation?.isActive == true)
     }
 
-    /// The partitions after APFS, which only an approved erase can replace.
-    var followingPartitions: [Partition] {
-        guard let layout else { return [] }
-        return layout.partitions.filter { $0.firstLBA > layout.apfs.lastLBA }.sorted { $0.firstLBA < $1.firstLBA }
-    }
-    /// Only Linux partitions (any Linux type, Orchard's root and boot included) are
-    /// offered for erasing. Anything else after APFS just limits growth.
-    var canEraseFollowing: Bool {
-        let following = followingPartitions
-        return !following.isEmpty && following.allSatisfy(\.isLinux)
-    }
+    /// The Linux partitions right after APFS (any Linux type, Orchard's root and
+    /// boot included), which only an approved erase can replace. Anything else
+    /// after APFS (tvOS's RecoveryOSContainer) stays and just limits growth.
+    var followingPartitions: [Partition] { layout?.replaceableFollowing ?? [] }
+    var canEraseFollowing: Bool { !followingPartitions.isEmpty }
     /// The layout the size limits come from: without the approved partitions.
     var editingLayout: StorageLayout? {
         guard var layout else { return nil }
-        if eraseFollowing { let end = layout.apfs.lastLBA; layout.partitions.removeAll { $0.firstLBA > end } }
+        if eraseFollowing { let erased = Set(layout.replaceableFollowing.map(\.id)); layout.partitions.removeAll { erased.contains($0.id) } }
         return layout
     }
     /// How large APFS may get. A gap after APFS smaller than the display rounding

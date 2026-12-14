@@ -395,7 +395,7 @@ struct Pages {
             layoutRows.append(ChangeRow(m, swatch: Theme.linux, title: "Linux · unformatted", before: "0 GB", after: Capacity.gb(linux.blocks * after.sectorSize)))
         }
         layoutRows.append(ChangeRow(m, swatch: Theme.unallocated, title: "Unallocated", before: Capacity.gb(before.allUnallocatedBytes), after: Capacity.gb(after.allUnallocatedBytes)))
-        for kept in before.partitions where kept.kind != .apfs && !plan.request.replacing.contains(kept.id) {
+        for kept in before.partitions where kept.id != before.backingPartitionID && !plan.request.replacing.contains(kept.id) {
             layoutRows.append(LegendRow(m, swatch: kept.isLinux ? Theme.linux : Theme.other, title: "\(kept.label) · \(kept.bsdName)",
                                         value: "\(Capacity.gb(kept.blocks * before.sectorSize)) · unchanged", valueColor: Theme.muted))
         }

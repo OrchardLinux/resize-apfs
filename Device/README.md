@@ -73,9 +73,19 @@ or an automatic retry. Device-wide freezes can still interrupt communication.
 
 ## Storage handling
 
-Inspection validates both GPT copies and checksummed APFS metadata. Initially,
-only a single APFS physical store on disk0 is supported. Unknown layouts are
-refused rather than repaired.
+Inspection validates both GPT copies and checksummed APFS metadata. The helper
+works on one APFS physical store on disk0: the partition whose container holds
+the running system, found from where the system and data volumes are mounted
+(statfs of `/` and `/private/var`, `/dev/disk0s1s1` names partition `disk0s1`),
+never by size or name. Every other APFS partition is left untouched: tvOS 14 and
+later keep Apple's recovery system in a second, small APFS partition
+(`RecoveryOSContainer`) at the end of an Apple TV HD's disk. A disk with several
+APFS partitions none or more than one of which holds the running system is
+refused. Partitions approved for erasing (`replacing`) can only be the Linux
+partitions right after the system's container, up to the first partition of any
+other kind; anything else listed there is refused, and anything else after APFS
+stays and limits how far APFS and a new Linux partition can grow. Unknown layouts
+are refused rather than repaired.
 
 The helper resolves `APFSContainerGetMinimalSize` and `APFSContainerResize` from
 Apple's APFS framework already installed on the device. The private API ABI is

@@ -36,10 +36,11 @@ public struct PlanRequest: Codable, Equatable, Sendable {
     public var revision: UUID
     public var requestedBytes: Int64
     public var createLinux: Bool
-    /// Partitions after APFS the user approved erasing: exactly all
-    /// partitions following APFS, removed in the plan's GPT write (the
-    /// expansion when growing, the partition shrink otherwise), so the plan
-    /// leaves APFS and free space after it at any size.
+    /// Partitions after APFS the user approved erasing: exactly the Linux
+    /// partitions right after APFS (`StorageLayout.replaceableFollowing`),
+    /// removed in the plan's GPT write (the expansion when growing, the
+    /// partition shrink otherwise), so the plan leaves APFS and free space after
+    /// it at any size. Any other partition is refused here.
     public var replacing: [UUID]
     public init(revision: UUID, requestedBytes: Int64, createLinux: Bool, replacing: [UUID] = []) {
         self.revision = revision; self.requestedBytes = requestedBytes; self.createLinux = createLinux
@@ -76,7 +77,10 @@ public enum Planner {
         // Replacing: the layout as it is without the approved partitions.
         var layout = original
         if !request.replacing.isEmpty {
-            let following = original.partitions.filter { $0.firstLBA > original.apfs.lastLBA }
+            let following = original.replaceableFollowing
+            guard request.replacing.allSatisfy({ id in following.contains { $0.id == id } }) else {
+                throw ResizeError("Only the Linux partitions right after APFS can be erased.")
+            }
             guard Set(following.map(\.id)) == Set(request.replacing), following.count == request.replacing.count else {
                 throw ResizeError("The partitions after APFS are not the ones approved for erasing.")
             }
