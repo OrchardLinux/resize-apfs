@@ -8,10 +8,26 @@ public struct DeviceSource: Codable, Equatable, Sendable {
     public var path: String
     public var fixtureSectorSize: Int64?
     public var writesEnabled: Bool
-    public init(path: String = "/dev/disk0", fixtureSectorSize: Int64? = nil, writesEnabled: Bool = false) {
+    /// A fixture's stand-in for the mounted system volume's device
+    /// ("/dev/disk0s1s1"), for disks with more than one APFS partition.
+    public var fixtureSystemDevice: String?
+    public init(path: String = "/dev/disk0", fixtureSectorSize: Int64? = nil, writesEnabled: Bool = false,
+                fixtureSystemDevice: String? = nil) {
         self.path = path; self.fixtureSectorSize = fixtureSectorSize; self.writesEnabled = writesEnabled
+        self.fixtureSystemDevice = fixtureSystemDevice
     }
     public var isFixture: Bool { fixtureSectorSize != nil }
+    /// Where the running system's volumes are mounted from: statfs of / (the
+    /// system volume or its snapshot) and of /private/var (the data volume).
+    public var systemDevices: [String] {
+        if isFixture { return fixtureSystemDevice.map { [$0] } ?? [] }
+        return ["/", "/private/var"].compactMap { path in
+            var info = statfs()
+            guard statfs(path, &info) == 0 else { return nil }
+            let name = info.f_mntfromname
+            return withUnsafeBytes(of: name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        }
+    }
 }
 
 public final class RawDisk {
@@ -109,10 +125,9 @@ public enum DeviceInspector {
         let disk = try RawDisk(source)
         let gpt = try disk.gpt()
         let parts = try gpt.partitions(diskName: "disk0")
-        let containers = parts.filter { $0.kind == .apfs }
-        guard containers.count == 1, let part = containers.first else {
-            throw ResizeError("This helper currently requires exactly one APFS physical-store partition on disk0.")
-        }
+        // The container of the running system; any other APFS partition (tvOS's
+        // RecoveryOSContainer) is never read, resized or removed.
+        let part = try Partition.mainAPFS(in: parts, systemDevices: source.systemDevices)
         let partBytes = part.blocks * disk.sectorSize
         let metadata = try APFSMetadata.capture(partitionBytes: partBytes) { offset, length in
             guard offset >= 0, offset <= partBytes - Int64(length) else { throw ResizeError("APFS metadata exceeds its backing partition.") }

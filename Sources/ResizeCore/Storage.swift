@@ -48,6 +48,34 @@ extension Partition {
     }
 }
 
+extension Partition {
+    /// The APFS partition whose container holds the running system: the one the
+    /// mounted system or data volume comes from (`systemDevices`, statfs's
+    /// "/dev/disk0s1s1" or "NAME@/dev/disk0s1s1"; volumes are named after their
+    /// container's partition). Every other APFS partition, such as the
+    /// RecoveryOSContainer tvOS keeps at the end of an Apple TV HD's disk, is left
+    /// alone. A disk with a single APFS partition needs no mount to tell (hosts,
+    /// fixtures); several are refused unless exactly one of them holds the system.
+    public static func mainAPFS(in partitions: [Partition], systemDevices: [String]) throws -> Partition {
+        let containers = partitions.filter { $0.kind == .apfs }
+        let names = systemDevices.compactMap { device -> String? in
+            let path = device.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).last.map(String.init) ?? device
+            return path.hasPrefix("/dev/") ? String(path.dropFirst(5)) : nil
+        }
+        let holding = containers.filter { part in
+            names.contains { name in
+                guard name.hasPrefix(part.bsdName + "s") else { return false }
+                let volume = name.dropFirst(part.bsdName.count + 1)
+                return !volume.isEmpty && volume.allSatisfy(\.isNumber)
+            }
+        }
+        if holding.count == 1 { return holding[0] }
+        if holding.isEmpty && containers.count == 1 { return containers[0] }
+        if containers.isEmpty { throw ResizeError("There is no APFS partition on disk0.") }
+        throw ResizeError("Cannot tell which of the \(containers.count) APFS partitions on disk0 holds the running system.")
+    }
+}
+
 /// The system volume's snapshot that checkra1n's Restore System reverts to
 /// ("orig-fs", iOS 12-14). It can keep APFS from shrinking: its blocks stay
 /// allocated wherever they sit. nil where there is none to manage (iOS 15+
@@ -164,6 +192,17 @@ public struct StorageLayout: Codable, Equatable, Sendable {
     public var followingBoundary: Int64 {
         partitions.filter { $0.firstLBA > apfs.lastLBA }.map(\.firstLBA).min()
             .map { $0 - 1 } ?? lastUsableLBA
+    }
+    /// The Linux partitions right after APFS, up to the first partition of any
+    /// other kind: all that an approved erase may replace. Anything else after
+    /// APFS (tvOS's RecoveryOSContainer) stays and only limits growth.
+    public var replaceableFollowing: [Partition] {
+        var run: [Partition] = []
+        for partition in partitions.filter({ $0.firstLBA > apfs.lastLBA }).sorted(by: { $0.firstLBA < $1.firstLBA }) {
+            guard partition.isLinux else { break }
+            run.append(partition)
+        }
+        return run
     }
     public var maximumBytes: Int64 { (followingBoundary - apfs.firstLBA + 1) * sectorSize }
     public var adjacentFreeBytes: Int64 { maximumBytes - backingBytes }
