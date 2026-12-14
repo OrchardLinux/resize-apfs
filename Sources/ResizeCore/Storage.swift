@@ -85,7 +85,9 @@ public struct SystemSnapshot: Codable, Equatable, Sendable {
     /// Whether the snapshot currently exists. Without it the app offers to take one.
     public var present: Bool
     /// False when iOS boots from it or would revert to it, or its metadata could not
-    /// be read; such a snapshot is never removed (`reason` says which).
+    /// be read; such a snapshot is never removed (`reason` says which). A periodic
+    /// check that could not read the metadata offers it anyway: the consistent read
+    /// right before the removal decides.
     public var removable: Bool
     /// How much it raises APFS's minimum size, estimated from the on-disk metadata.
     public var heldBytes: Int64?

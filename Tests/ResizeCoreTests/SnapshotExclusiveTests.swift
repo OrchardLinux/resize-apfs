@@ -86,7 +86,11 @@ final class SnapshotExclusiveTests: XCTestCase {
     /// tree, two levels through the volume's object map, references 1000+40
     /// and 2040+5 of them, plus a hole and its own data at 5000.
     /// `unresolvable`: one child of the live tree has no object map entry.
-    private func container(snapshots: [(String, UInt64)], unresolvable: Bool = false) -> (Int64, GPTImage.Reader) {
+    /// `staleContainerMap`: the container object map's node as an older transaction
+    /// left it, before the volume was added, as a buffered read can return it next
+    /// to the newest checkpoint.
+    private func container(snapshots: [(String, UInt64)], unresolvable: Bool = false,
+                           staleContainerMap: Bool = false) -> (Int64, GPTImage.Reader) {
         let blocks: UInt64 = 262_144
         var objects: [UInt64: Data] = [:]
         var nxsb = Data(count: block)
@@ -106,7 +110,8 @@ final class SnapshotExclusiveTests: XCTestCase {
         var omap = Data(count: block)
         header(&omap, oid: 20, xid: xid, type: 0x4000000b); omap.put64(21, at: 48)
         objects[20] = DiskFixture.seal(omap)
-        objects[21] = node(oid: 21, entries: [omapEntry(oid: 1026, xid: xid, paddr: 30)], leaf: true, root: true, fixed: (16, 16))
+        objects[21] = node(oid: 21, entries: [omapEntry(oid: staleContainerMap ? 1024 : 1026, xid: xid, paddr: 30)],
+                           leaf: true, root: true, fixed: (16, 16))
 
         var apsb = Data(count: block)
         header(&apsb, oid: 1026, xid: xid, type: 0x0000000d)
@@ -236,6 +241,40 @@ final class SnapshotExclusiveTests: XCTestCase {
         let with = SystemSnapshots.heldBytes(by: snap(500_000), in: volume(snap(500_000)), report: report(snap(500_000)),
                                              minimumBytes: minimum, allocatedBytes: allocated)
         XCTAssertGreaterThan(try XCTUnwrap(with), try XCTUnwrap(without), "its own 2 GB no longer count as what stays")
+    }
+
+    /// iPhone 6 Plus, iOS 12.5.8, checkra1n (orchard#450): the periodic check reads
+    /// through the buffer cache, and one read gave the newest checkpoint with an
+    /// object map node of an older transaction. "Volume … has no entry in the
+    /// container object map" kept the update snapshot and the split offered 0 GB.
+    /// Such a read now offers the snapshot; the consistent read before the removal
+    /// decides, and refuses on the same failure.
+    func testATornBufferedReadOffersTheSnapshotAndTheConsistentReadDecides() throws {
+        let update = SystemSnapshot.updatePrefix + "0D05"
+        let (bytes, torn) = container(snapshots: [(update, snapXID)], staleContainerMap: true)
+        var note: String?
+        XCTAssertThrowsError(try APFSSnapshotReport.capture(partitionBytes: bytes, read: torn)) { note = $0.localizedDescription }
+        XCTAssertEqual(note, "Volume 1026 has no entry in the container object map.")
+
+        let offered = try XCTUnwrap(SystemSnapshots.state(mounted: [update], root: "", boot: update, report: nil, reportNote: note,
+                                                          tentative: true, minimumBytes: 63_459_819_520))
+        XCTAssertTrue(offered.removable); XCTAssertNil(offered.reason); XCTAssertNil(offered.heldBytes)
+        let refused = try XCTUnwrap(SystemSnapshots.state(mounted: [update], root: "", boot: update, report: nil, reportNote: note,
+                                                          minimumBytes: 63_459_819_520))
+        XCTAssertFalse(refused.removable)
+        XCTAssertEqual(refused.reason, "Its metadata could not be read: Volume 1026 has no entry in the container object map..")
+
+        // The consistent read: the first attempt is torn, the next one whole.
+        let (_, whole) = container(snapshots: [(update, snapXID)])
+        var attempt = 0
+        let (report, attempts) = try APFSSnapshotReport.firstConsistent(attempts: 4, pause: 0, sleep: { _ in }) {
+            attempt += 1
+            return (xid, try APFSSnapshotReport.capture(partitionBytes: bytes, read: attempt == 1 ? torn : whole), xid)
+        }
+        XCTAssertEqual(attempts, 2)
+        let state = try XCTUnwrap(SystemSnapshots.state(mounted: [update], root: "", boot: update, report: report,
+                                                        minimumBytes: 1_000_000_000, allocatedBytes: 120_000 * 4096))
+        XCTAssertTrue(state.removable); XCTAssertEqual(state.exclusiveBytes, 105 * 4096)
     }
 
     func testWaitingForARemovalIsBounded() {
