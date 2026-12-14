@@ -56,10 +56,16 @@ public enum SystemSnapshots {
     /// nil when there is nothing to manage: an update snapshot is listed, but which
     /// one iOS runs from is unknown, and taking orig-fs beside it frees nothing.
     /// `reportNote`: why there is no report, where it could not be read.
+    /// `tentative`: the report comes from one read through the buffer cache, which
+    /// can give blocks of two transactions together (a checkpoint and an object map
+    /// of another one). Where that read could not find the snapshot, it is no verdict:
+    /// the snapshot is offered, and the consistent read before removing it decides.
     public static func state(mounted: [String], root: String? = nil, boot: String? = nil, report: APFSSnapshotReport?,
-                             reportNote: String? = nil, minimumBytes: Int64?, allocatedBytes: Int64? = nil) -> SystemSnapshot? {
+                             reportNote: String? = nil, tentative: Bool = false, minimumBytes: Int64?,
+                             allocatedBytes: Int64? = nil) -> SystemSnapshot? {
         if let update = running(mounted: mounted, root: root, boot: boot), root?.isEmpty != false {
-            return checked(update, report: report, reportNote: reportNote, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes)
+            return checked(update, report: report, reportNote: reportNote, tentative: tentative, minimumBytes: minimumBytes,
+                           allocatedBytes: allocatedBytes)
         }
         if let root = running(mounted: mounted, root: root, boot: boot) {
             let found = report.flatMap { report in located(root, in: report).map { (report, $0.0, $0.1) } }
@@ -72,19 +78,24 @@ public enum SystemSnapshots {
             if mounted.contains(where: { $0.hasPrefix(SystemSnapshot.updatePrefix) }) { return nil }
             return SystemSnapshot(name: name, present: false, removable: false)
         }
-        return checked(name, report: report, reportNote: reportNote, minimumBytes: minimumBytes, allocatedBytes: allocatedBytes)
+        return checked(name, report: report, reportNote: reportNote, tentative: tentative, minimumBytes: minimumBytes,
+                       allocatedBytes: allocatedBytes)
     }
 
     /// A listed snapshot iOS doesn't run from, by the on-disk metadata: removable only
     /// when it is found on one system volume and neither marker points at it; else
-    /// `reason` names the one thing that keeps it.
-    static func checked(_ snapshotName: String, report: APFSSnapshotReport?, reportNote: String?,
+    /// `reason` names the one thing that keeps it. `tentative`: as for `state`; a
+    /// buffered read that could not find it offers it instead (iPhone 6 Plus, iOS
+    /// 12.5.8, orchard#450: "Volume … has no entry in the container object map").
+    static func checked(_ snapshotName: String, report: APFSSnapshotReport?, reportNote: String?, tentative: Bool = false,
                         minimumBytes: Int64?, allocatedBytes: Int64?) -> SystemSnapshot {
         guard let report else {
+            if tentative { return SystemSnapshot(name: snapshotName, present: true, removable: true) }
             return SystemSnapshot(name: snapshotName, present: true, removable: false,
                                   reason: "Its metadata could not be read: \(reportNote ?? "no report").")
         }
         guard let (volume, snapshot) = located(snapshotName, in: report) else {
+            if tentative { return SystemSnapshot(name: snapshotName, present: true, removable: true) }
             let holders = report.volumes.filter { $0.snapshots.contains { $0.name == snapshotName } }.count
             var reason = holders == 0 ? "The on-disk metadata does not list \(snapshotName)"
                                       : "The on-disk metadata lists \(snapshotName) on \(holders) volumes"
@@ -236,8 +247,10 @@ public enum SystemSnapshots {
         case .failure(let error): read = nil; note = error.localizedDescription
         }
         let minimum = inspection.layout.minimumContainerBytes, used = inspection.layout.allocatedBytes
+        // A buffered read can mix two transactions (tools#186); it never refuses the
+        // snapshot alone, the consistent read before a removal does.
         let snapshot = state(mounted: names, root: rootSnapshot(), boot: bootSnapshot(), report: read, reportNote: note,
-                             minimumBytes: minimum, allocatedBytes: used)
+                             tentative: !consistent, minimumBytes: minimum, allocatedBytes: used)
         inspection.layout.systemSnapshot = snapshot
         inspection.layout.snapshotVolumes = read.map { volumes($0, minimumBytes: minimum, allocatedBytes: used) }
         if let log { describe(outcome, state: snapshot).forEach(log) }
