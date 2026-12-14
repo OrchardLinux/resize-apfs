@@ -38,8 +38,6 @@ jobs:
       FROM_MAIN: ${{ inputs.from_main }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -66,8 +64,16 @@ jobs:
             echo "Release $RELEASE_TAG exists; inspect its assets before rebuilding." >&2
             exit 1
           fi
+      # Homebrew has no Intel-Mac bottles any more (since September 2026):
+      # `brew install ldid` would build it and its dependencies from source.
+      # Take ldid's own static build (as tools' release.yml does).
       - name: Install ldid
-        run: brew install --force-bottle ldid
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin/ldid" https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          echo "d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  $RUNNER_TEMP/bin/ldid" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/bin/ldid"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Host tests
         run: swift test -j 2
       - name: Build device payload
