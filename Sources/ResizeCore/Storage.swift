@@ -52,16 +52,19 @@ extension Partition {
     /// The APFS partition whose container holds the running system: the one the
     /// mounted system or data volume comes from (`systemDevices`, statfs's
     /// "/dev/disk0s1s1" or "NAME@/dev/disk0s1s1"; volumes are named after their
-    /// container's partition). Every other APFS partition, such as the
-    /// RecoveryOSContainer tvOS keeps at the end of an Apple TV HD's disk, is left
-    /// alone. A disk with a single APFS partition needs no mount to tell (hosts,
-    /// fixtures); several are refused unless exactly one of them holds the system.
-    public static func mainAPFS(in partitions: [Partition], systemDevices: [String]) throws -> Partition {
+    /// container's partition). Where the volumes come from a disk of their own
+    /// instead (a container tvOS presents as "/dev/disk1s1", orchard#892), the
+    /// container's UUID tells: `systemContainerIDs` are the UUIDs of the
+    /// containers the mounts come from, `containerID` reads one partition's.
+    /// Every other APFS partition, such as the RecoveryOSContainer tvOS keeps at
+    /// the end of an Apple TV HD's disk, is left alone. A disk with a single APFS
+    /// partition needs no mount to tell (hosts, fixtures); several are refused
+    /// unless exactly one of them holds the system.
+    public static func mainAPFS(in partitions: [Partition], systemDevices: [String],
+                                systemContainerIDs: [UUID] = [],
+                                containerID: (Partition) -> UUID? = { _ in nil }) throws -> Partition {
         let containers = partitions.filter { $0.kind == .apfs }
-        let names = systemDevices.compactMap { device -> String? in
-            let path = device.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).last.map(String.init) ?? device
-            return path.hasPrefix("/dev/") ? String(path.dropFirst(5)) : nil
-        }
+        let names = systemDevices.compactMap(deviceName)
         let holding = containers.filter { part in
             names.contains { name in
                 guard name.hasPrefix(part.bsdName + "s") else { return false }
@@ -70,9 +73,44 @@ extension Partition {
             }
         }
         if holding.count == 1 { return holding[0] }
+        if holding.isEmpty && !systemContainerIDs.isEmpty && containers.count > 1 {
+            let same = containers.filter { part in containerID(part).map(systemContainerIDs.contains) ?? false }
+            if same.count == 1 { return same[0] }
+        }
         if holding.isEmpty && containers.count == 1 { return containers[0] }
         if containers.isEmpty { throw ResizeError("There is no APFS partition on disk0.") }
-        throw ResizeError("Cannot tell which of the \(containers.count) APFS partitions on disk0 holds the running system.")
+        let seen = systemDevices.isEmpty ? "none" : systemDevices.joined(separator: ", ")
+        throw ResizeError("Cannot tell which of the \(containers.count) APFS partitions on disk0 holds the running system (system mounted from: \(seen)).")
+    }
+
+    /// "disk0s1s1" from "/dev/disk0s1s1" or "NAME@/dev/disk0s1s1"; nil for
+    /// anything not under /dev.
+    static func deviceName(_ device: String) -> String? {
+        let path = device.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).last.map(String.init) ?? device
+        return path.hasPrefix("/dev/") ? String(path.dropFirst(5)) : nil
+    }
+
+    /// The container a mounted volume's device belongs to: the device without
+    /// its volume number ("disk0s1" for "/dev/disk0s1s1", "disk1" for
+    /// "/dev/disk1s2"); nil for anything else ("/dev/md0").
+    public static func containerDevice(of device: String) -> String? {
+        guard let name = deviceName(device), name.hasPrefix("disk") else { return nil }
+        guard let cut = name.lastIndex(of: "s"), cut > name.index(name.startIndex, offsetBy: 3) else { return nil }
+        let volume = name[name.index(after: cut)...], container = name[..<cut]
+        guard !volume.isEmpty, volume.allSatisfy(\.isNumber),
+              container.dropFirst(4).allSatisfy({ $0.isNumber || $0 == "s" }),
+              container.last?.isNumber == true else { return nil }
+        return String(container)
+    }
+
+    /// The container UUID (nx_uuid) in an APFS container superblock (its first
+    /// block), or nil when `block` is not one.
+    public static func containerUUID(superblock block: Data) -> UUID? {
+        guard block.count >= 88, block.subdata(in: block.startIndex + 32 ..< block.startIndex + 36) == Data("NXSB".utf8) else { return nil }
+        let bytes = [UInt8](block.subdata(in: block.startIndex + 72 ..< block.startIndex + 88))
+        guard bytes.contains(where: { $0 != 0 }) else { return nil }
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 }
 

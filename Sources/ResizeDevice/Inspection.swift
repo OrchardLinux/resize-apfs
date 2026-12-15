@@ -11,10 +11,13 @@ public struct DeviceSource: Codable, Equatable, Sendable {
     /// A fixture's stand-in for the mounted system volume's device
     /// ("/dev/disk0s1s1"), for disks with more than one APFS partition.
     public var fixtureSystemDevice: String?
+    /// A fixture's stand-in for the UUID of the container the system is
+    /// mounted from, where its device names no partition of disk0.
+    public var fixtureSystemContainerID: UUID?
     public init(path: String = "/dev/disk0", fixtureSectorSize: Int64? = nil, writesEnabled: Bool = false,
-                fixtureSystemDevice: String? = nil) {
+                fixtureSystemDevice: String? = nil, fixtureSystemContainerID: UUID? = nil) {
         self.path = path; self.fixtureSectorSize = fixtureSectorSize; self.writesEnabled = writesEnabled
-        self.fixtureSystemDevice = fixtureSystemDevice
+        self.fixtureSystemDevice = fixtureSystemDevice; self.fixtureSystemContainerID = fixtureSystemContainerID
     }
     public var isFixture: Bool { fixtureSectorSize != nil }
     /// Where the running system's volumes are mounted from: statfs of / (the
@@ -27,6 +30,25 @@ public struct DeviceSource: Codable, Equatable, Sendable {
             let name = info.f_mntfromname
             return withUnsafeBytes(of: name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         }
+    }
+}
+
+extension DeviceSource {
+    /// The UUIDs of the containers `devices` (the system's mounts) come from,
+    /// read from each container device's superblock ("/dev/rdisk1" for
+    /// "/dev/disk1s1"). A fixture names its container's UUID itself.
+    func systemContainerIDs(_ devices: [String]) -> [UUID] {
+        if isFixture { return fixtureSystemContainerID.map { [$0] } ?? [] }
+        var ids: [UUID] = []
+        for container in Set(devices.compactMap(Partition.containerDevice(of:))) {
+            let fd = open("/dev/r" + container, O_RDONLY)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            var block = Data(count: 4096)
+            let n = block.withUnsafeMutableBytes { pread(fd, $0.baseAddress!, 4096, 0) }
+            if n == 4096, let id = Partition.containerUUID(superblock: block), !ids.contains(id) { ids.append(id) }
+        }
+        return ids
     }
 }
 
@@ -127,7 +149,11 @@ public enum DeviceInspector {
         let parts = try gpt.partitions(diskName: "disk0")
         // The container of the running system; any other APFS partition (tvOS's
         // RecoveryOSContainer) is never read, resized or removed.
-        let part = try Partition.mainAPFS(in: parts, systemDevices: source.systemDevices)
+        let devices = source.systemDevices
+        let part = try Partition.mainAPFS(in: parts, systemDevices: devices,
+                                          systemContainerIDs: source.systemContainerIDs(devices)) { part in
+            try? Partition.containerUUID(superblock: disk.read(part.firstLBA * disk.sectorSize, 4096))
+        }
         let partBytes = part.blocks * disk.sectorSize
         let metadata = try APFSMetadata.capture(partitionBytes: partBytes) { offset, length in
             guard offset >= 0, offset <= partBytes - Int64(length) else { throw ResizeError("APFS metadata exceeds its backing partition.") }

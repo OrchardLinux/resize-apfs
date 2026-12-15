@@ -322,6 +322,56 @@ final class DiskBackendTests: XCTestCase {
             XCTAssertEqual(try Partition.mainAPFS(in: single, systemDevices: []).name, "Container")
         }
     }
+    /// tvOS 26 mounts the system from a disk of the container's own
+    /// ("/dev/disk1s1"), naming no partition of disk0 (orchard#892).
+    func testMainAPFSByTheContainersUUID() throws {
+        try withTVOSFixture { fixture in
+            let parts = try RawDisk(fixture.source).gpt().partitions(diskName: "disk0")
+            let system = UUID(), recovery = UUID()
+            let ids = { (part: Partition) -> UUID? in part.name == "Container" ? system : recovery }
+            let devices = ["com.apple.os.update-ABC@/dev/disk1s1", "/dev/disk1s2"]
+            XCTAssertEqual(try Partition.mainAPFS(in: parts, systemDevices: devices, systemContainerIDs: [system], containerID: ids).name, "Container")
+            XCTAssertEqual(try Partition.mainAPFS(in: parts, systemDevices: devices, systemContainerIDs: [recovery], containerID: ids).name, "RecoveryOSContainer")
+            // A mount naming a partition of disk0 decides first.
+            XCTAssertEqual(try Partition.mainAPFS(in: parts, systemDevices: ["/dev/disk0s1s1"], systemContainerIDs: [recovery], containerID: ids).name, "Container")
+            for wanted in [[], [UUID()], [system, recovery]] {
+                XCTAssertThrowsError(try Partition.mainAPFS(in: parts, systemDevices: devices, systemContainerIDs: wanted, containerID: ids), "\(wanted)")
+            }
+            XCTAssertThrowsError(try Partition.mainAPFS(in: parts, systemDevices: devices)) { error in
+                XCTAssertTrue("\(error)".contains("/dev/disk1s2"), "\(error)")
+            }
+            // The fixture's own superblock, read through the inspection.
+            let part = try XCTUnwrap(parts.first { $0.name == "Container" })
+            let file = try FileHandle(forReadingFrom: fixture.url)
+            defer { try? file.close() }
+            try file.seek(toOffset: UInt64(part.firstLBA * fixture.source.fixtureSectorSize!))
+            let id = try XCTUnwrap(Partition.containerUUID(superblock: try XCTUnwrap(file.read(upToCount: 4096))))
+            var source = fixture.source
+            source.fixtureSystemDevice = "/dev/disk1s1"
+            source.fixtureSystemContainerID = id
+            XCTAssertEqual(try DeviceInspector.inspect(source).layout.apfs.name, "Container")
+            source.fixtureSystemContainerID = UUID()
+            XCTAssertThrowsError(try DeviceInspector.inspect(source))
+        }
+    }
+    func testContainerDeviceOfAMount() {
+        XCTAssertEqual(Partition.containerDevice(of: "/dev/disk0s1s1"), "disk0s1")
+        XCTAssertEqual(Partition.containerDevice(of: "com.apple.os.update-ABC@/dev/disk1s1"), "disk1")
+        XCTAssertEqual(Partition.containerDevice(of: "/dev/disk12s10"), "disk12")
+        for device in ["/dev/md0", "/dev/disk1", "disk1s1", "/dev/disks1", "/dev/disk1s", "devfs"] {
+            XCTAssertNil(Partition.containerDevice(of: device), device)
+        }
+    }
+    func testContainerUUIDOfASuperblock() {
+        var block = Data(count: 4096)
+        XCTAssertNil(Partition.containerUUID(superblock: block))
+        block.replaceSubrange(32..<36, with: Data("NXSB".utf8))
+        XCTAssertNil(Partition.containerUUID(superblock: block), "a zero UUID is none")
+        let id = UUID()
+        withUnsafeBytes(of: id.uuid) { block.replaceSubrange(72..<88, with: $0) }
+        XCTAssertEqual(Partition.containerUUID(superblock: block), id)
+        XCTAssertNil(Partition.containerUUID(superblock: block.prefix(80)))
+    }
     func testTVOSRecoveryContainerIsLeftAlone() throws {
         try withTVOSFixture { fixture in
             var unknown = fixture.source
