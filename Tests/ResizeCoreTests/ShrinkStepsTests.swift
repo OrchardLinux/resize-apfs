@@ -301,7 +301,7 @@ final class ShrinkStepsTests: XCTestCase {
         XCTAssertTrue(message.contains("step 2 of 5"), message)
         XCTAssertTrue(message.contains("APFS now measures \(Capacity.gb(fixture.containerBytes))"), message)
         // A restart is not answered with smaller steps: what restarted the device was
-        // the disk being busy, not the step's size (tools#283); the quiet gate answers it.
+        // the disk being busy, not the step's size (tools#283).
         XCTAssertFalse(FileManager.default.fileExists(atPath: state.appendingPathComponent("restart-budget.json").path))
     }
 
