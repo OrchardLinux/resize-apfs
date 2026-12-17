@@ -46,12 +46,12 @@ public final class DeviceEngine: @unchecked Sendable {
     private var quietHolders = 0
 
     /// True while an APFS call is in flight (a shrink step's resize, a snapshot
-    /// removal, creation or rename) or the engine waits for a quiet disk before one
-    /// (`QuietGate`). Nothing that touches the disk may run then: an APFS call that
-    /// waits for the storage driver while a file write needs the lock it holds
-    /// deadlocks iOS until the watchdog restarts it (tools#283). `refresh` does
-    /// nothing meanwhile; a helper keeps its own files (status, log) unwritten and
-    /// answers from what it holds in memory.
+    /// removal, creation or rename) or about to start. Nothing that touches the
+    /// disk may run then: an APFS call that waits for the storage driver while a
+    /// file write needs the lock it holds deadlocks iOS until the watchdog
+    /// restarts it (tools#283). `refresh` does nothing meanwhile; a helper keeps
+    /// its own files (status, log) unwritten and answers from what it holds in
+    /// memory.
     public var keepsDiskQuiet: Bool {
         quietLock.lock(); defer { quietLock.unlock() }
         return quietHolders > 0
@@ -535,27 +535,11 @@ public final class DeviceEngine: @unchecked Sendable {
                     try endStopped(saved, before: before, steps: number)
                     return false
                 }
-                // From the wait for a quiet disk to the end of the step's APFS call,
-                // nothing of ours touches the disk (keepsDiskQuiet).
+                // From here to the end of the step's APFS call, nothing of ours
+                // touches the disk (keepsDiskQuiet).
                 beginQuiet()
                 var quiet = true
                 defer { if quiet { endQuiet() } }
-                if !source.isFixture {
-                    log?("APFS shrink: waiting for a quiet disk before step \(number + 1)")
-                    let outcome = QuietGate.wait(uptime: DiskQuiet.uptime,
-                                                 now: { ProcessInfo.processInfo.systemUptime },
-                                                 sample: DiskQuiet.sample,
-                                                 sleep: { Thread.sleep(forTimeInterval: $0) },
-                                                 cancelled: { [self] in sync { record?.operation.stopRequested == true } },
-                                                 // The engine is at work: the app's liveness line stays current.
-                                                 tick: { [self] in sync { record?.operation.lastConfirmedAt = Date() } })
-                    log?("APFS shrink: " + QuietGate.describe(outcome))
-                    if case .cancelled = outcome {
-                        endQuiet(); quiet = false
-                        try endStopped(saved, before: before, steps: number)
-                        return false
-                    }
-                }
                 if number > 0 {
                     sleep(ShrinkSteps.pauseSeconds)
                     let rested = try DeviceInspector.inspect(source, queryMinimum: false)
